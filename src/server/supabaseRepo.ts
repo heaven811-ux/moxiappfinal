@@ -8209,7 +8209,6 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
     buscando_moto: false,
     ubicacion_lat_aprox: null,
     ubicacion_lng_aprox: null,
-    buscando_moto_actualizado_at: null,
     updated_at: nowIso,
   };
 
