@@ -59,10 +59,36 @@ export function useContinuousGps(options?: { enabled?: boolean }): ContinuousGps
   const [coords, setCoords] = useState<ContinuousGpsCoords | null>(null);
   const [watchNonce, setWatchNonce] = useState<number>(0);
   const hasFixRef = useRef<boolean>(false);
+  const wakeLockSentinelRef = useRef<any>(null);
 
   useEffect(() => {
     hasFixRef.current = Boolean(coords);
   }, [coords]);
+
+  const requestWakeLock = useCallback(async () => {
+    if (!enabled || typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    try {
+      if (!wakeLockSentinelRef.current) {
+        wakeLockSentinelRef.current = await (navigator.wakeLock as any).request('screen');
+        wakeLockSentinelRef.current?.addEventListener?.('release', () => {
+          wakeLockSentinelRef.current = null;
+        });
+      }
+    } catch {
+      // Wake lock request failed or denied
+    }
+  }, [enabled]);
+
+  const releaseWakeLock = useCallback(async () => {
+    try {
+      if (wakeLockSentinelRef.current) {
+        await wakeLockSentinelRef.current.release();
+        wakeLockSentinelRef.current = null;
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
 
   const retry = useCallback(() => {
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
@@ -72,7 +98,6 @@ export function useContinuousGps(options?: { enabled?: boolean }): ContinuousGps
     setStatus('requesting');
     setWatchNonce((prev) => prev + 1);
 
-    // Trigger an immediate position read on user click so mobile browsers prompt right away
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         const next = parseGeolocationPosition(pos);
@@ -92,7 +117,10 @@ export function useContinuousGps(options?: { enabled?: boolean }): ContinuousGps
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      void releaseWakeLock();
+      return;
+    }
 
     if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
       setStatus('unsupported');
@@ -101,6 +129,8 @@ export function useContinuousGps(options?: { enabled?: boolean }): ContinuousGps
 
     let cancelled = false;
     setStatus((prev) => (hasFixRef.current ? 'active' : prev === 'unsupported' ? 'requesting' : 'requesting'));
+
+    void requestWakeLock();
 
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
@@ -121,11 +151,34 @@ export function useContinuousGps(options?: { enabled?: boolean }): ContinuousGps
       GEOLOCATION_OPTIONS
     );
 
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void requestWakeLock();
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            if (cancelled) return;
+            const next = parseGeolocationPosition(pos);
+            hasFixRef.current = true;
+            setCoords(next);
+            setStatus('active');
+          },
+          () => {},
+          GEOLOCATION_OPTIONS
+        );
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
     return () => {
       cancelled = true;
       navigator.geolocation.clearWatch(watchId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      void releaseWakeLock();
     };
-  }, [enabled, watchNonce]);
+  }, [enabled, watchNonce, requestWakeLock, releaseWakeLock]);
 
   return {
     status,
