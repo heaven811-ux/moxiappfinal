@@ -481,12 +481,36 @@ export async function getUserProfile(): Promise<{
   authorityRole: 'SUPER_ADMIN' | 'ADMIN' | 'SOPORTE' | 'USER';
 }> {
   const headers = await getAuthHeaders();
-  const res = await fetchWithTimeout(
-    '/api/usuario/perfil',
-    { headers, cache: 'no-store' },
-    15_000,
-    'La consulta de tu perfil tardó demasiado. Intenta de nuevo.'
-  );
+  let res: Response | null = null;
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      res = await fetchWithTimeout(
+        '/api/usuario/perfil',
+        { headers, cache: 'no-store' },
+        20_000,
+        'La consulta de tu perfil tardó demasiado. Intenta de nuevo.'
+      );
+      if (res.status === 503 && attempt === 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+        continue;
+      }
+      break;
+    } catch (err) {
+      lastError = err;
+      const status = (err as { status?: number })?.status;
+      if (attempt === 0 && (!status || status >= 500)) {
+        await new Promise((resolve) => window.setTimeout(resolve, 350));
+        continue;
+      }
+      throw err;
+    }
+  }
+  if (!res) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('La consulta de tu perfil tardó demasiado. Intenta de nuevo.');
+  }
   const data = await parseJsonSafely<{
     profile: UsuarioDto | null;
     vehicle: VehiculoDto | null;

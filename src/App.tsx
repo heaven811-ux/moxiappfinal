@@ -363,10 +363,14 @@ function MoxiApp() {
   const loadNotificationsRef = useRef(loadNotifications);
   loadNotificationsRef.current = loadNotifications;
 
+  const notificationsReadyUid = userProfile?.uid ? activeAuthUid : '';
+
   useEffect(() => {
-    if (!activeAuthUid) {
-      setNotifications([]);
-      setUnreadNotificationCount(0);
+    if (!notificationsReadyUid) {
+      if (!activeAuthUid) {
+        setNotifications([]);
+        setUnreadNotificationCount(0);
+      }
       return;
     }
     let disposed = false;
@@ -390,13 +394,13 @@ function MoxiApp() {
       if (disposed || !sb) return;
       activeSb = sb;
       const channel = sb
-        .channel(`moxi-notificaciones-${activeAuthUid}`)
+        .channel(`moxi-notificaciones-${notificationsReadyUid}`)
         .on(
           'postgres_changes',
           { event: 'INSERT', schema: 'public', table: 'notificaciones' },
           (payload) => {
             const rowNew = (payload.new || {}) as { destinatario_uid?: string | null };
-            if (!rowNew.destinatario_uid || rowNew.destinatario_uid === activeAuthUid) {
+            if (!rowNew.destinatario_uid || rowNew.destinatario_uid === notificationsReadyUid) {
               void loadNotificationsRef.current();
             }
           }
@@ -414,7 +418,7 @@ function MoxiApp() {
         void activeSb.removeChannel(activeChannel);
       }
     };
-  }, [activeAuthUid]);
+  }, [activeAuthUid, notificationsReadyUid]);
 
   const handleOpenNotificationsModal = useCallback(async () => {
     notificationsReadEpochRef.current += 1;
@@ -890,8 +894,6 @@ function MoxiApp() {
     setLoadingProfile(true);
 
     const profilePromise = getUserProfile();
-    const ridesPromise = getActiveRides().catch(() => null);
-    const notificationsPromise = loadNotificationsRef.current().catch(() => undefined);
 
     void (async () => {
       try {
@@ -904,7 +906,7 @@ function MoxiApp() {
         setAuthError(null);
 
         if (profileRes.profile) {
-          void ridesPromise
+          void getActiveRides()
             .then((ridesRes) => {
               if (!cancelled && ridesRes) {
                 return applyActiveRidesSnapshot(ridesRes);
@@ -914,7 +916,6 @@ function MoxiApp() {
             .catch(() => {
               // Secondary active-ride hydration failure never blocks login
             });
-          void notificationsPromise;
         }
       } catch (err) {
         if (!cancelled) {

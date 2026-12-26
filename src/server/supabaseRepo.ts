@@ -750,6 +750,8 @@ interface SplitAccountStatusRecord {
   updated_at?: string;
 }
 const splitStatusFallbackMap = new Map<string, SplitAccountStatusRecord>();
+const splitStatusMissingCache = new Map<string, number>();
+const SPLIT_STATUS_MISSING_TTL_MS = 5 * 60_000;
 
 function isMissingSplitStatusColumnError(err: { message?: string; code?: string } | null): boolean {
   if (!err) return false;
@@ -774,6 +776,7 @@ async function saveSplitStatusFallback(
     updated_at: new Date().toISOString(),
   };
   splitStatusFallbackMap.set(uid, record);
+  splitStatusMissingCache.delete(uid);
   try {
     const sb = getSupabaseAdmin();
     await sb.storage
@@ -791,11 +794,18 @@ async function saveSplitStatusFallback(
 async function readSplitStatusFallback(uid: string): Promise<SplitAccountStatusRecord | null> {
   const mem = splitStatusFallbackMap.get(uid);
   if (mem) return mem;
+  const missingAt = splitStatusMissingCache.get(uid);
+  if (missingAt && Date.now() - missingAt < SPLIT_STATUS_MISSING_TTL_MS) {
+    return null;
+  }
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return null;
   try {
     const sb = getSupabaseAdmin();
     const { data, error } = await sb.storage.from(KYC_BUCKET_NAME).download(`_status/${uid}.json`);
-    if (error || !data) return null;
+    if (error || !data) {
+      splitStatusMissingCache.set(uid, Date.now());
+      return null;
+    }
     const raw = await data.text();
     const parsed = JSON.parse(raw) as Partial<SplitAccountStatusRecord>;
     if (parsed.estado_pasajero && parsed.estado_conductor) {
@@ -809,9 +819,12 @@ async function readSplitStatusFallback(uid: string): Promise<SplitAccountStatusR
         updated_at: parsed.updated_at,
       };
       splitStatusFallbackMap.set(uid, normalized);
+      splitStatusMissingCache.delete(uid);
       return normalized;
     }
+    splitStatusMissingCache.set(uid, Date.now());
   } catch {
+    splitStatusMissingCache.set(uid, Date.now());
     return null;
   }
   return null;
@@ -8107,6 +8120,9 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
   viajeMeetupFallbackCache.clear();
   rideDispatchRuntimeMap.clear();
   calificacionesFallbackMap.clear();
+  splitStatusMissingCache.clear();
+  officialTariffCacheAtMs = 0;
+  invalidateAuthorityConfigSnapshotCache();
   clearAllRideGpsState();
   clearAllDemandPresence();
 
@@ -8247,6 +8263,8 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
 // Official Platform Tariffs & Wompi Cutoff (configuracion_tarifas + tarifas_oficiales)
 // ============================================================================
 let officialTariffMemoryCache: OfficialTariffConfig | null = null;
+let officialTariffCacheAtMs = 0;
+const OFFICIAL_TARIFF_CACHE_TTL_MS = 60_000;
 const tariffSchemeExtraCache = new Map<'moto' | 'carro_taxi', { minimumFare: number; nightSurcharge: number }>();
 
 interface RawTariffRow {
@@ -8497,6 +8515,12 @@ function resolveCarTaxiRowWithLegacySeedUpgrade(
 }
 
 export async function getOfficialTariff(): Promise<OfficialTariffConfig> {
+  if (
+    officialTariffMemoryCache &&
+    Date.now() - officialTariffCacheAtMs < OFFICIAL_TARIFF_CACHE_TTL_MS
+  ) {
+    return officialTariffMemoryCache;
+  }
   try {
     const sb = getSupabaseAdmin();
     const [configMoto, officialMoto, configCar, officialCar] = await Promise.all([
@@ -8540,6 +8564,7 @@ export async function getOfficialTariff(): Promise<OfficialTariffConfig> {
         updatedBy: chosenMoto?.updated_by || chosenCar?.updated_by || 'Moxi Oficial',
       });
       officialTariffMemoryCache = built;
+      officialTariffCacheAtMs = Date.now();
       return built;
     }
   } catch {
@@ -8651,6 +8676,7 @@ export async function updateOfficialTariff(params: {
   });
 
   officialTariffMemoryCache = built;
+  officialTariffCacheAtMs = Date.now();
   tariffSchemeExtraCache.set('moto', {
     minimumFare: built.motoTariff.minimumFare,
     nightSurcharge: built.motoTariff.nightSurcharge,
@@ -9255,7 +9281,20 @@ export function resolveAuthorityRoleSync(
   return 'USER';
 }
 
+let authoritySnapshotCache: { value: AuthorityConfigSnapshot; atMs: number } | null = null;
+const AUTHORITY_SNAPSHOT_TTL_MS = 30_000;
+
+export function invalidateAuthorityConfigSnapshotCache(): void {
+  authoritySnapshotCache = null;
+}
+
 export async function getAuthorityConfigSnapshot(): Promise<AuthorityConfigSnapshot> {
+  if (
+    authoritySnapshotCache &&
+    Date.now() - authoritySnapshotCache.atMs < AUTHORITY_SNAPSHOT_TTL_MS
+  ) {
+    return authoritySnapshotCache.value;
+  }
   const sb = getSupabaseAdmin();
   const configuredAdminPhone = normalizePhoneDigitsRepo(
     process.env.SUPER_ADMIN_PHONE || process.env.ADMIN_PHONE || ''
@@ -9329,19 +9368,22 @@ export async function getAuthorityConfigSnapshot(): Promise<AuthorityConfigSnaps
     }
   }
 
-  return {
+  const snapshot: AuthorityConfigSnapshot = {
     explicitSuperAdminUids,
     configuredAdminPhone,
     configuredOwnerEmail,
     bootstrapOwnerUid,
   };
+  authoritySnapshotCache = { value: snapshot, atMs: Date.now() };
+  return snapshot;
 }
 
 export async function getUserAuthorityRole(
-  uid: string
+  uid: string,
+  preloadedUserRow?: UsuarioRow | null
 ): Promise<{ userRow: UsuarioRow | null; authorityRole: AuthorityRole; snapshot: AuthorityConfigSnapshot }> {
   const [userRow, snapshot] = await Promise.all([
-    getUsuarioByUid(uid),
+    preloadedUserRow !== undefined ? Promise.resolve(preloadedUserRow) : getUsuarioByUid(uid),
     getAuthorityConfigSnapshot(),
   ]);
   const authorityRole = resolveAuthorityRoleSync(userRow, snapshot);
@@ -9606,9 +9648,10 @@ export async function promoteUserToTeamRole(params: {
     );
   }
   const updatedRow = data as UsuarioRow;
+  invalidateAuthorityConfigSnapshotCache();
   const [veh, authInfo] = await Promise.all([
     getVehiculoByDriverUid(params.targetUid, updatedRow.active_plate),
-    getUserAuthorityRole(params.targetUid),
+    getUserAuthorityRole(params.targetUid, updatedRow),
   ]);
   return buildKycApplicationView(updatedRow, veh, authInfo.authorityRole);
 }
@@ -9647,6 +9690,7 @@ export async function revokeTeamRole(params: {
     throw new Error(error?.message || 'No se pudo revocar el rol administrativo.');
   }
   const updatedRow = data as UsuarioRow;
+  invalidateAuthorityConfigSnapshotCache();
   return buildKycApplicationView(updatedRow, veh, 'USER');
 }
 

@@ -12,6 +12,35 @@ export function isSupabaseConfigured(): boolean {
   );
 }
 
+const SUPABASE_FETCH_TIMEOUT_MS = 15_000;
+
+function fetchWithServerTimeout(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error('Tiempo de espera agotado al conectar con Supabase.'));
+  }, SUPABASE_FETCH_TIMEOUT_MS);
+
+  const callerSignal = init?.signal;
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      controller.abort(callerSignal.reason);
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  return fetch(input, { ...init, signal: controller.signal }).finally(() => {
+    clearTimeout(timer);
+    if (callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
+  });
+}
+
 export function getSupabaseAdmin(): SupabaseClient {
   const url = (process.env.SUPABASE_URL || '').trim();
   const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
@@ -39,6 +68,9 @@ export function getSupabaseAdmin(): SupabaseClient {
       auth: {
         persistSession: false,
         autoRefreshToken: false,
+      },
+      global: {
+        fetch: fetchWithServerTimeout,
       },
     });
     cachedKeySignature = sig;

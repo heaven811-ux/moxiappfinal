@@ -127,6 +127,7 @@ import {
   verifyPasswordScrypt,
   deleteUsuarioCompletoAdmin,
   admitirUsuarioAdmin,
+  type UsuarioRow,
 } from './src/server/supabaseRepo.ts';
 
 dotenv.config();
@@ -159,6 +160,19 @@ const adminAuth = getAuth(adminApp);
 
 interface AuthenticatedRequest extends Request {
   authUser?: DecodedIdToken;
+  authUsuarioRow?: UsuarioRow | null;
+}
+
+function withPromiseTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+  });
 }
 
 const SESSION_TOKEN_TTL_SECONDS = 60 * 60 * 24 * 7;
@@ -221,6 +235,7 @@ function verifyMoxiSessionToken(token: string): MoxiSessionPayload | null {
 
 async function resolveDecodedAuthFromToken(idToken: string): Promise<{
   decoded?: DecodedIdToken;
+  userRow?: UsuarioRow | null;
   unverifiedEmail?: boolean;
 }> {
   if (idToken.startsWith('moxi_v1.')) {
@@ -236,10 +251,14 @@ async function resolveDecodedAuthFromToken(idToken: string): Promise<{
       phone_number: phone10 ? `+57${phone10}` : userRow.phone || undefined,
       name: userRow.full_name || '',
     } as unknown as DecodedIdToken;
-    return { decoded };
+    return { decoded, userRow };
   }
 
-  const decoded = await adminAuth.verifyIdToken(idToken);
+  const decoded = await withPromiseTimeout(
+    adminAuth.verifyIdToken(idToken),
+    10_000,
+    'Tiempo de espera agotado validando la sesión con Firebase.'
+  );
   if (!decoded.email_verified) {
     return { unverifiedEmail: true };
   }
@@ -273,11 +292,15 @@ async function requireFirebaseAuth(
       return;
     }
     req.authUser = result.decoded;
+    if (result.userRow !== undefined) {
+      req.authUsuarioRow = result.userRow;
+    }
     next();
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
     const isTransientDb =
       msg.includes('Supabase') ||
+      msg.includes('Tiempo de espera') ||
       msg.includes('fetch failed') ||
       msg.includes('ETIMEDOUT') ||
       msg.includes('ECONNREFUSED');
@@ -289,10 +312,13 @@ async function requireFirebaseAuth(
   }
 }
 
-async function resolveUserAuthority(decoded?: DecodedIdToken): Promise<AuthorityRole> {
+async function resolveUserAuthority(
+  decoded?: DecodedIdToken,
+  preloadedUserRow?: UsuarioRow | null
+): Promise<AuthorityRole> {
   if (!decoded || !decoded.uid || !decoded.email_verified) return 'USER';
   try {
-    const { authorityRole } = await getUserAuthorityRole(decoded.uid);
+    const { authorityRole } = await getUserAuthorityRole(decoded.uid, preloadedUserRow);
     return authorityRole;
   } catch {
     return 'USER';
@@ -693,26 +719,48 @@ app.get(
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     const targetUid = req.authUser!.uid;
-    const [profileRes, authorityRes, initialVehicleRes] = await Promise.allSettled([
-      getUsuarioByUid(targetUid),
-      resolveUserAuthority(req.authUser),
-      getVehiculoByDriverUid(targetUid),
+    const profilePromise =
+      req.authUsuarioRow !== undefined
+        ? Promise.resolve(req.authUsuarioRow)
+        : getUsuarioByUid(targetUid);
+    const vehiclePromise = withPromiseTimeout(
+      getVehiculoByDriverUid(targetUid, req.authUsuarioRow?.active_plate),
+      6_000,
+      'Tiempo agotado consultando vehículo.'
+    );
+    const [profileRes, initialVehicleRes] = await Promise.allSettled([
+      profilePromise,
+      vehiclePromise,
     ]);
     if (profileRes.status === 'rejected') {
       throw profileRes.reason;
     }
     const profile = profileRes.value;
-    const authorityRole: AuthorityRole =
-      authorityRes.status === 'fulfilled' ? authorityRes.value : 'USER';
+    const authorityRole: AuthorityRole = await withPromiseTimeout(
+      resolveUserAuthority(req.authUser, profile),
+      5_000,
+      'Tiempo agotado validando rol.'
+    ).catch(() => {
+      const upper = String(profile?.role || '').trim().toUpperCase();
+      if (upper === 'SUPER_ADMIN' || upper === 'ADMIN' || upper === 'SOPORTE') {
+        return upper as AuthorityRole;
+      }
+      return 'USER' as AuthorityRole;
+    });
     let vehicle =
       profile && initialVehicleRes.status === 'fulfilled' ? initialVehicleRes.value : null;
     if (
       profile &&
       profile.active_plate &&
+      initialVehicleRes.status === 'fulfilled' &&
       (!vehicle || vehicle.plate !== profile.active_plate)
     ) {
       try {
-        vehicle = await getVehiculoByDriverUid(targetUid, profile.active_plate);
+        vehicle = await withPromiseTimeout(
+          getVehiculoByDriverUid(targetUid, profile.active_plate),
+          5_000,
+          'Tiempo agotado consultando placa activa.'
+        );
       } catch {
         // Keep initial vehicle or null if secondary lookup fails
       }
