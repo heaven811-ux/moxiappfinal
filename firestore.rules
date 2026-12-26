@@ -1,0 +1,626 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPlateId(plate) {
+      return plate is string && plate.size() >= 5 && plate.size() <= 8 && plate.matches('^[A-Z0-9]{5,8}$');
+    }
+
+    function isValidKycDocType(docType) {
+      return docType in [
+        'profile_live',
+        'cedula_front',
+        'cedula_back',
+        'driver_license',
+        'soat',
+        'property_card',
+        'selfie_with_id'
+      ];
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser()
+        && (
+          request.auth.token.email == 'HEAVEN811@gmail.com'
+          || request.auth.token.email == 'heaven811@gmail.com'
+          || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+        'uid', 'fullName', 'email', 'phone', 'documentNumber',
+        'city', 'role', 'activePlate', 'photoUrl',
+        'emergencyContactName', 'emergencyContactPhone',
+        'phoneVerified', 'accountStatus', 'rejectionReason',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'fullName', 'email', 'phone', 'documentNumber',
+        'city', 'role', 'activePlate', 'photoUrl',
+        'emergencyContactName', 'emergencyContactPhone',
+        'phoneVerified', 'accountStatus', 'rejectionReason',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+      && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 20 && data.phone.matches('^[0-9+\\-()\\s]+$')
+      && data.documentNumber is string && data.documentNumber.size() >= 5 && data.documentNumber.size() <= 25 && data.documentNumber.matches('^[a-zA-Z0-9\\-]+$')
+      && data.city is string && data.city.size() >= 2 && data.city.size() <= 50
+      && data.role in ['passenger', 'driver', 'both']
+      && data.activePlate is string && data.activePlate.size() <= 8 && data.activePlate.matches('^$|^[A-Z0-9]{5,8}$')
+      && data.photoUrl is string && data.photoUrl.size() <= 500
+      && data.emergencyContactName is string && data.emergencyContactName.size() >= 2 && data.emergencyContactName.size() <= 80
+      && data.emergencyContactPhone is string && data.emergencyContactPhone.size() >= 7 && data.emergencyContactPhone.size() <= 20 && data.emergencyContactPhone.matches('^[0-9+\\-()\\s]+$')
+      && data.phoneVerified is bool
+      && data.accountStatus in ['PENDIENTE_VERIFICACION', 'APROBADO', 'RECHAZADO']
+      && data.rejectionReason is string && data.rejectionReason.size() <= 240
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidKycDocument(data) {
+      return data.keys().hasAll(['uid', 'docType', 'imageDataUrl', 'capturedAt', 'updatedAt'])
+      && data.keys().hasOnly(['uid', 'docType', 'imageDataUrl', 'capturedAt', 'updatedAt'])
+      && isValidId(data.uid)
+      && isValidKycDocType(data.docType)
+      && data.imageDataUrl is string
+      && data.imageDataUrl.size() >= 100
+      && data.imageDataUrl.size() <= 900000
+      && data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      && data.capturedAt is string && data.capturedAt.size() >= 10 && data.capturedAt.size() <= 40
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidMotorcyclePlate(data) {
+      return data.keys().hasAll([
+        'plate', 'driverUid', 'driverName', 'driverPhoto', 'driverBadgeCode',
+        'motoBrand', 'motoModel', 'motoColor', 'city', 'baseFare',
+        'ratePerMinute', 'isAvailable', 'ratingAvg', 'totalRides',
+        'unsettledGross', 'unsettledCommission', 'totalPaidCommission', 'prepaidCredit',
+        'isBlocked', 'verificationStatus', 'lastRideId', 'lastPaymentId', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'plate', 'driverUid', 'driverName', 'driverPhoto', 'driverBadgeCode',
+        'motoBrand', 'motoModel', 'motoColor', 'city', 'baseFare',
+        'ratePerMinute', 'isAvailable', 'ratingAvg', 'totalRides',
+        'unsettledGross', 'unsettledCommission', 'totalPaidCommission', 'prepaidCredit',
+        'isBlocked', 'verificationStatus', 'lastRideId', 'lastPaymentId', 'createdAt', 'updatedAt'
+      ])
+      && isValidPlateId(data.plate)
+      && data.driverUid is string && isValidId(data.driverUid)
+      && data.driverName is string && data.driverName.size() >= 2 && data.driverName.size() <= 80
+      && data.driverPhoto is string && data.driverPhoto.size() <= 500
+      && data.driverBadgeCode is string && data.driverBadgeCode.size() >= 4 && data.driverBadgeCode.size() <= 20 && data.driverBadgeCode.matches('^[A-Z0-9\\-]+$')
+      && data.motoBrand is string && data.motoBrand.size() >= 2 && data.motoBrand.size() <= 40
+      && data.motoModel is string && data.motoModel.size() >= 2 && data.motoModel.size() <= 50
+      && data.motoColor is string && data.motoColor.size() >= 2 && data.motoColor.size() <= 30
+      && data.city is string && data.city.size() >= 2 && data.city.size() <= 50
+      && data.baseFare is int && data.baseFare >= 500 && data.baseFare <= 50000
+      && data.ratePerMinute is int && data.ratePerMinute >= 100 && data.ratePerMinute <= 10000
+      && data.isAvailable is bool
+      && data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5
+      && data.totalRides is int && data.totalRides >= 0 && data.totalRides <= 1000000
+      && data.unsettledGross is int && data.unsettledGross >= 0 && data.unsettledGross <= 100000000
+      && data.unsettledCommission is int && data.unsettledCommission >= 0 && data.unsettledCommission <= 10000000
+      && data.totalPaidCommission is int && data.totalPaidCommission >= 0 && data.totalPaidCommission <= 100000000
+      && data.prepaidCredit is int && data.prepaidCredit >= 0 && data.prepaidCredit <= 100000000
+      && data.isBlocked is bool
+      && data.verificationStatus in ['PENDIENTE_VERIFICACION', 'APROBADO', 'RECHAZADO']
+      && data.lastRideId is string && data.lastRideId.size() <= 64 && data.lastRideId.matches('^$|^[a-zA-Z0-9_\\-]+$')
+      && data.lastPaymentId is string && data.lastPaymentId.size() <= 64 && data.lastPaymentId.matches('^$|^[a-zA-Z0-9_\\-]+$')
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidRideSession(data) {
+      return data.keys().hasAll([
+        'rideId', 'plate', 'passengerUid', 'driverUid',
+        'passengerName', 'passengerPhone', 'passengerPhoto', 'passengerCity', 'pickupNote',
+        'driverName', 'driverPhoto', 'driverBadgeCode',
+        'motoBrand', 'motoModel', 'motoColor',
+        'baseFare', 'ratePerMinute', 'status', 'driverAcknowledged', 'driverNote',
+        'durationSeconds', 'totalFare', 'endedBy', 'startedAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'rideId', 'plate', 'passengerUid', 'driverUid',
+        'passengerName', 'passengerPhone', 'passengerPhoto', 'passengerCity', 'pickupNote',
+        'driverName', 'driverPhoto', 'driverBadgeCode',
+        'motoBrand', 'motoModel', 'motoColor',
+        'baseFare', 'ratePerMinute', 'status', 'driverAcknowledged', 'driverNote',
+        'durationSeconds', 'totalFare', 'platformCommission', 'endedBy', 'startedAt', 'endedAt', 'updatedAt'
+      ])
+      && isValidId(data.rideId) && data.rideId.size() >= 4 && data.rideId.size() <= 64
+      && isValidPlateId(data.plate)
+      && isValidId(data.passengerUid)
+      && isValidId(data.driverUid)
+      && data.passengerName is string && data.passengerName.size() >= 2 && data.passengerName.size() <= 80
+      && data.passengerPhone is string && data.passengerPhone.size() >= 7 && data.passengerPhone.size() <= 20 && data.passengerPhone.matches('^[0-9+\\-()\\s]+$')
+      && data.passengerPhoto is string && data.passengerPhoto.size() <= 500
+      && data.passengerCity is string && data.passengerCity.size() >= 2 && data.passengerCity.size() <= 50
+      && data.pickupNote is string && data.pickupNote.size() <= 140
+      && data.driverName is string && data.driverName.size() >= 2 && data.driverName.size() <= 80
+      && data.driverPhoto is string && data.driverPhoto.size() <= 500
+      && data.driverBadgeCode is string && data.driverBadgeCode.size() >= 4 && data.driverBadgeCode.size() <= 20 && data.driverBadgeCode.matches('^[A-Z0-9\\-]+$')
+      && data.motoBrand is string && data.motoBrand.size() >= 2 && data.motoBrand.size() <= 40
+      && data.motoModel is string && data.motoModel.size() >= 2 && data.motoModel.size() <= 50
+      && data.motoColor is string && data.motoColor.size() >= 2 && data.motoColor.size() <= 30
+      && data.baseFare is int && data.baseFare >= 500 && data.baseFare <= 50000
+      && data.ratePerMinute is int && data.ratePerMinute >= 100 && data.ratePerMinute <= 10000
+      && data.status in ['active', 'completed', 'cancelled']
+      && data.driverAcknowledged is bool
+      && data.driverNote is string && data.driverNote.size() <= 140
+      && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+      && data.totalFare is int && data.totalFare >= 0 && data.totalFare <= 10000000
+      && (!('platformCommission' in data) || (data.platformCommission is int && data.platformCommission >= 0 && data.platformCommission <= 1000000))
+      && data.endedBy in ['none', 'passenger', 'driver']
+      && data.startedAt is timestamp
+      && data.updatedAt is timestamp
+      && (!('endedAt' in data) || data.endedAt is timestamp);
+    }
+
+    function isValidRideReview(data) {
+      return data.keys().hasAll([
+        'rideId', 'plate', 'passengerUid', 'driverUid', 'rating', 'comment', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'rideId', 'plate', 'passengerUid', 'driverUid', 'rating', 'comment', 'createdAt'
+      ])
+      && isValidId(data.rideId) && data.rideId.size() >= 4 && data.rideId.size() <= 64
+      && isValidPlateId(data.plate)
+      && data.passengerUid is string && data.passengerUid == request.auth.uid && isValidId(data.passengerUid)
+      && isValidId(data.driverUid)
+      && data.rating is int && data.rating >= 1 && data.rating <= 5
+      && data.comment is string && data.comment.size() <= 240
+      && data.createdAt is timestamp;
+    }
+
+    function isValidCommissionPayment(data) {
+      return data.keys().hasAll([
+        'paymentId', 'driverUid', 'plate', 'nequiKey', 'referenceCode',
+        'wompiTransactionId', 'wompiStatus', 'approvedAtIso',
+        'grossSettled', 'commissionPaid', 'creditApplied', 'paymentType', 'status', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'paymentId', 'driverUid', 'plate', 'nequiKey', 'referenceCode',
+        'wompiTransactionId', 'wompiStatus', 'approvedAtIso',
+        'grossSettled', 'commissionPaid', 'creditApplied', 'paymentType', 'status', 'createdAt'
+      ])
+      && isValidId(data.paymentId) && data.paymentId.size() >= 4 && data.paymentId.size() <= 64
+      && data.driverUid is string && data.driverUid == request.auth.uid && isValidId(data.driverUid)
+      && isValidPlateId(data.plate)
+      && data.nequiKey is string && data.nequiKey.size() >= 4 && data.nequiKey.size() <= 30 && data.nequiKey.matches('^[A-Z0-9\\-]+$')
+      && data.referenceCode is string && data.referenceCode.size() >= 4 && data.referenceCode.size() <= 40 && data.referenceCode.matches('^[a-zA-Z0-9\\-]+$')
+      && data.wompiTransactionId is string && data.wompiTransactionId.size() >= 4 && data.wompiTransactionId.size() <= 80 && data.wompiTransactionId.matches('^[a-zA-Z0-9_\\-]+$')
+      && data.wompiStatus == 'APPROVED'
+      && data.approvedAtIso is string && data.approvedAtIso.size() >= 10 && data.approvedAtIso.size() <= 40
+      && data.grossSettled is int && data.grossSettled >= 0 && data.grossSettled <= 100000000
+      && data.commissionPaid is int && data.commissionPaid >= 0 && data.commissionPaid <= 100000000
+      && data.creditApplied is int && data.creditApplied >= 0 && data.creditApplied <= 100000000
+      && data.paymentType in ['prepayment', 'settlement']
+      && (
+        (data.paymentType == 'prepayment' && data.grossSettled == 0 && data.commissionPaid >= 100 && data.creditApplied == 0)
+        || (data.paymentType == 'settlement' && data.grossSettled >= 100 && (data.commissionPaid + data.creditApplied) >= 10)
+      )
+      && data.status == 'verified'
+      && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // 0. Authorized Admin Registry (managed out-of-band)
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // 1. Private User Profiles (PII strictly isolated to owner & admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == userId
+        && incoming().uid == request.auth.uid
+        && incoming().phoneVerified == true
+        && incoming().rejectionReason == ''
+        && (
+          (incoming().role == 'passenger' && incoming().accountStatus == 'APROBADO')
+          || (incoming().role in ['driver', 'both'] && incoming().accountStatus == 'PENDIENTE_VERIFICACION')
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Admin approves or rejects user account (supports initializing missing KYC fields on legacy docs)
+          (
+            isAdmin()
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'rejectionReason', 'updatedAt'])
+              || (
+                !('accountStatus' in existing())
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'emergencyContactName', 'emergencyContactPhone', 'phoneVerified',
+                  'accountStatus', 'rejectionReason', 'updatedAt'
+                ])
+              )
+            )
+          )
+          // Action 2: Owner updates profile details (cannot self-approve; upgrading to driver or re-submitting after rejection enters PENDIENTE_VERIFICACION)
+          || (
+            isOwner(userId)
+            && ('accountStatus' in existing())
+            && incoming().phoneVerified == existing().phoneVerified
+            && (
+              (
+                incoming().accountStatus == existing().accountStatus
+                && incoming().rejectionReason == existing().rejectionReason
+                && !(existing().role == 'passenger' && incoming().role in ['driver', 'both'])
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'fullName', 'phone', 'documentNumber', 'city', 'role', 'activePlate', 'photoUrl',
+                  'emergencyContactName', 'emergencyContactPhone', 'updatedAt'
+                ])
+              )
+              || (
+                (
+                  (existing().role == 'passenger' && incoming().role in ['driver', 'both'])
+                  || existing().accountStatus == 'RECHAZADO'
+                )
+                && incoming().accountStatus == 'PENDIENTE_VERIFICACION'
+                && incoming().rejectionReason == ''
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'fullName', 'phone', 'documentNumber', 'city', 'role', 'activePlate', 'photoUrl',
+                  'emergencyContactName', 'emergencyContactPhone',
+                  'accountStatus', 'rejectionReason', 'updatedAt'
+                ])
+              )
+            )
+          )
+          // Action 3: Legacy profile upgrade to KYC schema (drivers default to PENDIENTE_VERIFICACION)
+          || (
+            isOwner(userId)
+            && !('accountStatus' in existing())
+            && incoming().rejectionReason == ''
+            && incoming().accountStatus == (incoming().role == 'passenger' ? 'APROBADO' : 'PENDIENTE_VERIFICACION')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phone', 'documentNumber', 'city', 'role', 'activePlate', 'photoUrl',
+              'emergencyContactName', 'emergencyContactPhone', 'phoneVerified',
+              'accountStatus', 'rejectionReason', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if false;
+
+      // 1b. Live-camera KYC photos subcollection (Master Gate: requires parent /users/{userId})
+      match /kycDocs/{docType} {
+        allow get: if isValidId(userId)
+          && isValidKycDocType(docType)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow list: if isValidId(userId)
+          && (isOwner(userId) || isAdmin())
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow create, update: if isVerifiedUser()
+          && isValidId(userId)
+          && isOwner(userId)
+          && isValidKycDocType(docType)
+          && isValidKycDocument(incoming())
+          && incoming().uid == userId
+          && incoming().docType == docType
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if false;
+      }
+    }
+
+    // 2. Registered Motorcycle Plates (Public non-PII driver card, KYC gate, tariff, prepayment & 10% commission lock state)
+    match /plates/{plateId} {
+      allow get: if isSignedIn() && isValidPlateId(plateId);
+      allow list: if isSignedIn();
+      allow create: if isVerifiedUser()
+        && isValidPlateId(plateId)
+        && isValidMotorcyclePlate(incoming())
+        && incoming().driverUid == request.auth.uid
+        && incoming().plate == plateId
+        && incoming().isAvailable == false
+        && incoming().verificationStatus == 'PENDIENTE_VERIFICACION'
+        && incoming().totalRides == 0
+        && incoming().unsettledGross == 0
+        && incoming().unsettledCommission == 0
+        && incoming().totalPaidCommission == 0
+        && incoming().prepaidCredit == 0
+        && incoming().isBlocked == false
+        && incoming().lastRideId == ''
+        && incoming().lastPaymentId == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+
+      allow update: if isVerifiedUser()
+        && isValidPlateId(plateId)
+        && isValidMotorcyclePlate(incoming())
+        && incoming().plate == existing().plate
+        && incoming().driverUid == existing().driverUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 0: Admin updates KYC verificationStatus (supports initializing missing fields on legacy plate docs)
+          (
+            isAdmin()
+            && (incoming().verificationStatus == 'APROBADO' || incoming().isAvailable == false)
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'verificationStatus', 'isAvailable', 'updatedAt'
+              ])
+              || (
+                (!('verificationStatus' in existing()) || !('prepaidCredit' in existing()))
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'unsettledGross', 'unsettledCommission', 'totalPaidCommission', 'prepaidCredit',
+                  'isBlocked', 'verificationStatus', 'isAvailable', 'lastRideId', 'lastPaymentId', 'updatedAt'
+                ])
+              )
+            )
+          )
+          // Action 1: Driver initializes missing ledger or verificationStatus fields on legacy plate docs
+          || (
+            existing().driverUid == request.auth.uid
+            && (!('prepaidCredit' in existing()) || !('verificationStatus' in existing()))
+            && incoming().verificationStatus == 'PENDIENTE_VERIFICACION'
+            && incoming().isAvailable == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'unsettledGross', 'unsettledCommission', 'totalPaidCommission', 'prepaidCredit',
+              'isBlocked', 'verificationStatus', 'isAvailable', 'lastRideId', 'lastPaymentId', 'updatedAt'
+            ])
+          )
+          // Action 2: Approved & unblocked driver toggles availability
+          || (
+            existing().driverUid == request.auth.uid
+            && existing().verificationStatus == 'APROBADO'
+            && incoming().verificationStatus == 'APROBADO'
+            && existing().isBlocked == false
+            && incoming().isBlocked == false
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isAvailable', 'updatedAt'])
+          )
+          // Action 3: Driver edits motorcycle details or tariffs (cannot self-approve; rejected plate may resubmit to PENDIENTE_VERIFICACION)
+          || (
+            existing().driverUid == request.auth.uid
+            && incoming().isBlocked == existing().isBlocked
+            && (
+              (
+                incoming().verificationStatus == existing().verificationStatus
+                && ((existing().verificationStatus == 'APROBADO' && !incoming().isBlocked) || incoming().isAvailable == false)
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'driverName', 'driverPhoto', 'motoBrand', 'motoModel', 'motoColor',
+                  'city', 'baseFare', 'ratePerMinute', 'isAvailable', 'updatedAt'
+                ])
+              )
+              || (
+                existing().verificationStatus == 'RECHAZADO'
+                && incoming().verificationStatus == 'PENDIENTE_VERIFICACION'
+                && incoming().isAvailable == false
+                && incoming().diff(existing()).affectedKeys().hasOnly([
+                  'driverName', 'driverPhoto', 'motoBrand', 'motoModel', 'motoColor',
+                  'city', 'baseFare', 'ratePerMinute', 'isAvailable', 'verificationStatus', 'updatedAt'
+                ])
+              )
+            )
+          )
+          // Action 4: Ride completion accrual (atomic with ride completion by passenger or driver)
+          || (
+            incoming().lastRideId != ''
+            && incoming().unsettledGross >= existing().unsettledGross
+            && incoming().unsettledCommission >= existing().unsettledCommission
+            && incoming().isBlocked == (incoming().unsettledGross >= 20000)
+            && (!incoming().isBlocked || incoming().isAvailable == false)
+            && incoming().verificationStatus == existing().verificationStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalRides', 'unsettledGross', 'unsettledCommission',
+              'isBlocked', 'isAvailable', 'lastRideId', 'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/rides/$(incoming().lastRideId))
+            && get(/databases/$(database)/documents/rides/$(incoming().lastRideId)).data.plate == plateId
+            && get(/databases/$(database)/documents/rides/$(incoming().lastRideId)).data.status == 'active'
+            && (
+              get(/databases/$(database)/documents/rides/$(incoming().lastRideId)).data.passengerUid == request.auth.uid
+              || get(/databases/$(database)/documents/rides/$(incoming().lastRideId)).data.driverUid == request.auth.uid
+            )
+            && getAfter(/databases/$(database)/documents/rides/$(incoming().lastRideId)).data.status == 'completed'
+          )
+          // Action 5a: Driver adds initial prepayment credit (pago inicial) via Wompi Nequi
+          || (
+            existing().driverUid == request.auth.uid
+            && incoming().lastPaymentId != ''
+            && incoming().prepaidCredit > existing().prepaidCredit
+            && incoming().totalPaidCommission >= existing().totalPaidCommission
+            && incoming().unsettledGross == existing().unsettledGross
+            && incoming().unsettledCommission == existing().unsettledCommission
+            && incoming().isBlocked == existing().isBlocked
+            && incoming().verificationStatus == existing().verificationStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'prepaidCredit', 'totalPaidCommission', 'lastPaymentId', 'updatedAt'
+            ])
+            && existsAfter(/databases/$(database)/documents/payments/$(incoming().lastPaymentId))
+          )
+          // Action 5b: 10% Settlement deducting prepaidCredit + Wompi Nequi payment
+          || (
+            existing().driverUid == request.auth.uid
+            && incoming().lastPaymentId != ''
+            && incoming().unsettledGross == 0
+            && incoming().unsettledCommission == 0
+            && incoming().isBlocked == false
+            && incoming().verificationStatus == existing().verificationStatus
+            && incoming().prepaidCredit <= existing().prepaidCredit
+            && incoming().totalPaidCommission + (existing().prepaidCredit - incoming().prepaidCredit) >= existing().totalPaidCommission + existing().unsettledCommission
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'unsettledGross', 'unsettledCommission', 'prepaidCredit', 'totalPaidCommission',
+              'isBlocked', 'lastPaymentId', 'updatedAt'
+            ])
+            && existsAfter(/databases/$(database)/documents/payments/$(incoming().lastPaymentId))
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 3. Time-Metered Rides (Strictly scoped to passenger & approved driver)
+    match /rides/{rideId} {
+      allow get: if isSignedIn()
+        && isValidId(rideId)
+        && (existing().passengerUid == request.auth.uid || existing().driverUid == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && (resource.data.passengerUid == request.auth.uid || resource.data.driverUid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(rideId)
+        && isValidRideSession(incoming())
+        && incoming().rideId == rideId
+        && incoming().passengerUid == request.auth.uid
+        && incoming().status == 'active'
+        && incoming().driverAcknowledged == false
+        && incoming().driverNote == ''
+        && incoming().durationSeconds == 0
+        && incoming().totalFare == incoming().baseFare
+        && incoming().endedBy == 'none'
+        && !('endedAt' in incoming())
+        && incoming().startedAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && exists(/databases/$(database)/documents/plates/$(incoming().plate))
+        && get(/databases/$(database)/documents/plates/$(incoming().plate)).data.driverUid == incoming().driverUid
+        && get(/databases/$(database)/documents/plates/$(incoming().plate)).data.baseFare == incoming().baseFare
+        && get(/databases/$(database)/documents/plates/$(incoming().plate)).data.ratePerMinute == incoming().ratePerMinute
+        && get(/databases/$(database)/documents/plates/$(incoming().plate)).data.isAvailable == true
+        && get(/databases/$(database)/documents/plates/$(incoming().plate)).data.verificationStatus == 'APROBADO'
+        && (!('isBlocked' in get(/databases/$(database)/documents/plates/$(incoming().plate)).data)
+            || get(/databases/$(database)/documents/plates/$(incoming().plate)).data.isBlocked == false);
+
+      allow update: if isVerifiedUser()
+        && isValidId(rideId)
+        && isValidRideSession(incoming())
+        && existing().status == 'active'
+        && incoming().rideId == existing().rideId
+        && incoming().plate == existing().plate
+        && incoming().passengerUid == existing().passengerUid
+        && incoming().driverUid == existing().driverUid
+        && incoming().baseFare == existing().baseFare
+        && incoming().ratePerMinute == existing().ratePerMinute
+        && incoming().startedAt == existing().startedAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Driver acknowledges active trip & leaves optional note
+          (
+            existing().driverUid == request.auth.uid
+            && incoming().status == 'active'
+            && !('endedAt' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['driverAcknowledged', 'driverNote', 'updatedAt'])
+          )
+          // Action 2: Passenger or Driver completes or cancels the active trip
+          || (
+            (existing().passengerUid == request.auth.uid || existing().driverUid == request.auth.uid)
+            && incoming().status in ['completed', 'cancelled']
+            && 'endedAt' in incoming()
+            && incoming().endedAt == request.time
+            && incoming().endedBy in ['passenger', 'driver']
+            && (
+              (incoming().endedBy == 'passenger' && existing().passengerUid == request.auth.uid)
+              || (incoming().endedBy == 'driver' && existing().driverUid == request.auth.uid)
+            )
+            && (incoming().status == 'cancelled' || incoming().totalFare >= existing().baseFare)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'durationSeconds', 'totalFare', 'platformCommission', 'endedBy', 'endedAt', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+
+      // 4. Ride Reviews (Subcollection gated on parent RideSession)
+      match /reviews/{reviewId} {
+        allow get: if isSignedIn()
+          && isValidId(rideId)
+          && isValidId(reviewId)
+          && (
+            get(/databases/$(database)/documents/rides/$(rideId)).data.passengerUid == request.auth.uid
+            || get(/databases/$(database)/documents/rides/$(rideId)).data.driverUid == request.auth.uid
+          );
+        allow list: if false;
+        allow create: if isVerifiedUser()
+          && isValidId(rideId)
+          && isValidId(reviewId)
+          && reviewId == rideId
+          && isValidRideReview(incoming())
+          && incoming().rideId == rideId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/rides/$(rideId))
+          && get(/databases/$(database)/documents/rides/$(rideId)).data.passengerUid == request.auth.uid
+          && get(/databases/$(database)/documents/rides/$(rideId)).data.driverUid == incoming().driverUid
+          && get(/databases/$(database)/documents/rides/$(rideId)).data.plate == incoming().plate
+          && get(/databases/$(database)/documents/rides/$(rideId)).data.status == 'completed';
+        allow update, delete: if false;
+      }
+    }
+
+    // 5. Immutable Wompi Nequi Prepayments & 10% Commission Settlements
+    match /payments/{paymentId} {
+      allow get: if isSignedIn()
+        && isValidId(paymentId)
+        && existing().driverUid == request.auth.uid;
+      allow list: if isSignedIn()
+        && resource.data.driverUid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(paymentId)
+        && isValidCommissionPayment(incoming())
+        && incoming().paymentId == paymentId
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/plates/$(incoming().plate))
+        && get(/databases/$(database)/documents/plates/$(incoming().plate)).data.driverUid == request.auth.uid;
+      allow update, delete: if false;
+    }
+  }
+}

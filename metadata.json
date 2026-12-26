@@ -1,0 +1,6 @@
+{
+  "name": "MotoYa",
+  "description": "Aplicación de taxi para motos por placa: detén cualquier moto registrada, activa su placa, verifica al conductor y paga por tiempo en tiempo real.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

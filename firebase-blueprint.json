@@ -1,0 +1,643 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered user profile for MotoYa passengers and drivers (PII isolated to owner).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Firebase Auth UID of the registered user."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Full display name of the user."
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Verified account email address."
+        },
+        "phone": {
+          "type": "string",
+          "pattern": "^[0-9+\\-()\\s]+$",
+          "minLength": 7,
+          "maxLength": 20,
+          "description": "Contact phone number."
+        },
+        "documentNumber": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9\\-]+$",
+          "minLength": 5,
+          "maxLength": 25,
+          "description": "National ID or driver license number."
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 50,
+          "description": "Primary operating city."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["passenger", "driver", "both"],
+          "description": "Registered role in MotoYa."
+        },
+        "activePlate": {
+          "type": "string",
+          "pattern": "^$|^[A-Z0-9]{5,8}$",
+          "maxLength": 8,
+          "description": "Registered motorcycle license plate if driver."
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Profile avatar URL."
+        },
+        "emergencyContactName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Emergency contact full name."
+        },
+        "emergencyContactPhone": {
+          "type": "string",
+          "pattern": "^[0-9+\\-()\\s]+$",
+          "minLength": 7,
+          "maxLength": 20,
+          "description": "Emergency contact phone number."
+        },
+        "phoneVerified": {
+          "type": "boolean",
+          "description": "True when phone number passed 6-digit OTP verification."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["PENDIENTE_VERIFICACION", "APROBADO", "RECHAZADO"],
+          "description": "KYC identity and document review status."
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 240,
+          "description": "Optional reason provided by admin when account is rejected."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "fullName",
+        "email",
+        "phone",
+        "documentNumber",
+        "city",
+        "role",
+        "activePlate",
+        "photoUrl",
+        "emergencyContactName",
+        "emergencyContactPhone",
+        "phoneVerified",
+        "accountStatus",
+        "rejectionReason",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MotorcyclePlate": {
+      "title": "MotorcyclePlate",
+      "description": "Publicly searchable registered motorcycle plate, tariff, and 10% commission settlement state.",
+      "type": "object",
+      "properties": {
+        "plate": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{5,8}$",
+          "minLength": 5,
+          "maxLength": 8
+        },
+        "driverUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "driverName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "driverPhoto": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "driverBadgeCode": {
+          "type": "string",
+          "pattern": "^[A-Z0-9\\-]+$",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "motoBrand": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "motoModel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 50
+        },
+        "motoColor": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 50
+        },
+        "baseFare": {
+          "type": "integer"
+        },
+        "ratePerMinute": {
+          "type": "integer"
+        },
+        "isAvailable": {
+          "type": "boolean"
+        },
+        "ratingAvg": {
+          "type": "number"
+        },
+        "totalRides": {
+          "type": "integer"
+        },
+        "unsettledGross": {
+          "type": "integer",
+          "description": "Accumulated gross ride value since last 10% Nequi settlement (locks at >= 20000)."
+        },
+        "unsettledCommission": {
+          "type": "integer",
+          "description": "Accumulated 10% platform commission owed."
+        },
+        "totalPaidCommission": {
+          "type": "integer",
+          "description": "Historical total commission paid to platform."
+        },
+        "prepaidCredit": {
+          "type": "integer",
+          "description": "Initial driver prepayment credit available to discount from 10% commissions."
+        },
+        "isBlocked": {
+          "type": "boolean",
+          "description": "True when unsettledGross >= 20000 until Nequi payment is completed."
+        },
+        "verificationStatus": {
+          "type": "string",
+          "enum": ["PENDIENTE_VERIFICACION", "APROBADO", "RECHAZADO"],
+          "description": "Driver KYC verification status enforced before going online or accepting rides."
+        },
+        "lastRideId": {
+          "type": "string",
+          "pattern": "^$|^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 64
+        },
+        "lastPaymentId": {
+          "type": "string",
+          "pattern": "^$|^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "plate",
+        "driverUid",
+        "driverName",
+        "driverPhoto",
+        "driverBadgeCode",
+        "motoBrand",
+        "motoModel",
+        "motoColor",
+        "city",
+        "baseFare",
+        "ratePerMinute",
+        "isAvailable",
+        "ratingAvg",
+        "totalRides",
+        "unsettledGross",
+        "unsettledCommission",
+        "totalPaidCommission",
+        "prepaidCredit",
+        "isBlocked",
+        "verificationStatus",
+        "lastRideId",
+        "lastPaymentId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RideSession": {
+      "title": "RideSession",
+      "description": "Active or completed time-metered motorcycle taxi ride shared strictly between passenger and driver.",
+      "type": "object",
+      "properties": {
+        "rideId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "plate": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{5,8}$",
+          "minLength": 5,
+          "maxLength": 8
+        },
+        "passengerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "driverUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "passengerName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "passengerPhone": {
+          "type": "string",
+          "pattern": "^[0-9+\\-()\\s]+$",
+          "minLength": 7,
+          "maxLength": 20
+        },
+        "passengerPhoto": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "passengerCity": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 50
+        },
+        "pickupNote": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "driverName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "driverPhoto": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "driverBadgeCode": {
+          "type": "string",
+          "pattern": "^[A-Z0-9\\-]+$",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "motoBrand": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "motoModel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 50
+        },
+        "motoColor": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30
+        },
+        "baseFare": {
+          "type": "integer"
+        },
+        "ratePerMinute": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "completed", "cancelled"]
+        },
+        "driverAcknowledged": {
+          "type": "boolean"
+        },
+        "driverNote": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "durationSeconds": {
+          "type": "integer"
+        },
+        "totalFare": {
+          "type": "integer"
+        },
+        "platformCommission": {
+          "type": "integer",
+          "description": "10% platform commission charged on completed ride."
+        },
+        "endedBy": {
+          "type": "string",
+          "enum": ["none", "passenger", "driver"]
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "rideId",
+        "plate",
+        "passengerUid",
+        "driverUid",
+        "passengerName",
+        "passengerPhone",
+        "passengerPhoto",
+        "passengerCity",
+        "pickupNote",
+        "driverName",
+        "driverPhoto",
+        "driverBadgeCode",
+        "motoBrand",
+        "motoModel",
+        "motoColor",
+        "baseFare",
+        "ratePerMinute",
+        "status",
+        "driverAcknowledged",
+        "driverNote",
+        "durationSeconds",
+        "totalFare",
+        "endedBy",
+        "startedAt",
+        "updatedAt"
+      ]
+    },
+    "RideReview": {
+      "title": "RideReview",
+      "description": "Passenger rating and feedback for a completed ride.",
+      "type": "object",
+      "properties": {
+        "rideId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "plate": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{5,8}$",
+          "minLength": 5,
+          "maxLength": 8
+        },
+        "passengerUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "driverUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "rating": {
+          "type": "integer"
+        },
+        "comment": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "rideId",
+        "plate",
+        "passengerUid",
+        "driverUid",
+        "rating",
+        "comment",
+        "createdAt"
+      ]
+    },
+    "CommissionPayment": {
+      "title": "CommissionPayment",
+      "description": "10% platform commission settlement and initial prepayments paid via Wompi Nequi.",
+      "type": "object",
+      "properties": {
+        "paymentId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 4,
+          "maxLength": 64
+        },
+        "driverUid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "plate": {
+          "type": "string",
+          "pattern": "^[A-Z0-9]{5,8}$",
+          "minLength": 5,
+          "maxLength": 8
+        },
+        "nequiKey": {
+          "type": "string",
+          "pattern": "^[A-Z0-9\\-]+$",
+          "minLength": 4,
+          "maxLength": 30
+        },
+        "referenceCode": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9\\-]+$",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "wompiTransactionId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 4,
+          "maxLength": 80
+        },
+        "wompiStatus": {
+          "type": "string",
+          "enum": ["APPROVED"]
+        },
+        "approvedAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "grossSettled": {
+          "type": "integer"
+        },
+        "commissionPaid": {
+          "type": "integer"
+        },
+        "creditApplied": {
+          "type": "integer"
+        },
+        "paymentType": {
+          "type": "string",
+          "enum": ["prepayment", "settlement"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["verified"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "paymentId",
+        "driverUid",
+        "plate",
+        "nequiKey",
+        "referenceCode",
+        "wompiTransactionId",
+        "wompiStatus",
+        "approvedAtIso",
+        "grossSettled",
+        "commissionPaid",
+        "creditApplied",
+        "paymentType",
+        "status",
+        "createdAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized MotoYa KYC verifier records.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "KycDocument": {
+      "title": "KycDocument",
+      "description": "Live-camera KYC verification photograph stored under owner's private user subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "docType": {
+          "type": "string",
+          "enum": [
+            "profile_live",
+            "cedula_front",
+            "cedula_back",
+            "driver_license",
+            "soat",
+            "property_card",
+            "selfie_with_id"
+          ]
+        },
+        "imageDataUrl": {
+          "type": "string",
+          "minLength": 100,
+          "maxLength": 900000
+        },
+        "capturedAt": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "docType", "imageDataUrl", "capturedAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authorized MotoYa KYC administrators."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user registration records containing PII (email, phone, documentNumber, emergencyContact)."
+    },
+    "/users/{userId}/kycDocs/{docType}": {
+      "schema": { "$ref": "#/entities/KycDocument" },
+      "description": "Live-captured KYC identity and vehicle photos strictly visible to owner and Admin."
+    },
+    "/plates/{plateId}": {
+      "schema": { "$ref": "#/entities/MotorcyclePlate" },
+      "description": "Registered motorcycle plates with public non-PII driver verification, KYC verificationStatus, time tariffs, and 10% commission lock state."
+    },
+    "/rides/{rideId}": {
+      "schema": { "$ref": "#/entities/RideSession" },
+      "description": "Real-time ride sessions visible strictly to the passenger and assigned driver."
+    },
+    "/rides/{rideId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/RideReview" },
+      "description": "Post-ride passenger ratings tied to completed rides."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/CommissionPayment" },
+      "description": "Immutable ledger of 10% Nequi commission settlements and initial prepayments."
+    }
+  }
+}
