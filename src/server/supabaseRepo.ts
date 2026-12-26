@@ -8209,7 +8209,6 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
     buscando_moto: false,
     ubicacion_lat_aprox: null,
     ubicacion_lng_aprox: null,
-    updated_at: nowIso,
   };
 
   let userResetRes = await sb
@@ -8229,7 +8228,6 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
       total_calificaciones: 0,
       calificacion_promedio: 5.0,
       rating_avg: 5.0,
-      updated_at: nowIso,
     };
     userResetRes = await sb
       .from('usuarios')
@@ -8240,7 +8238,7 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
     if (userResetRes.error && isMissingUsuarioRatingColError(userResetRes.error)) {
       userResetRes = await sb
         .from('usuarios')
-        .update({ rating_avg: 5.0, updated_at: nowIso })
+        .update({ rating_avg: 5.0 })
         .neq('uid', '')
         .select('uid');
     }
