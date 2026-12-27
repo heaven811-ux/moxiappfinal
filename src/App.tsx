@@ -547,7 +547,77 @@ function MoxiApp() {
 
   const lastPassengerRideIdRef = useRef<string | null>(null);
   const lastDriverRideIdRef = useRef<string | null>(null);
-  const dismissedRideIdsRef = useRef<Set<string>>(new Set());
+  const ratingInFlightKeysRef = useRef<Set<string>>(new Set());
+  const dismissedRideIdsRef = useRef<Set<string>>(
+    (() => {
+      const set = new Set<string>();
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          const raw = window.localStorage.getItem('moxi_dismissed_rated_rides_v1');
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+              for (const k of parsed) {
+                if (typeof k === 'string' && k) set.add(k);
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore storage read error
+      }
+      return set;
+    })()
+  );
+
+  const markRideRoleDismissed = useCallback((rideId: string, role: 'passenger' | 'driver') => {
+    if (!rideId) return;
+    const key = `${role}:${rideId}`;
+    dismissedRideIdsRef.current.add(key);
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        const latest = Array.from(dismissedRideIdsRef.current).slice(-60);
+        window.localStorage.setItem('moxi_dismissed_rated_rides_v1', JSON.stringify(latest));
+      }
+    } catch {
+      // Ignore storage write error
+    }
+  }, []);
+
+  const isTerminalRideStatus = useCallback((status?: string | null, estado?: string | null): boolean => {
+    const s = String(status || '').trim().toUpperCase();
+    const e = String(estado || '').trim().toUpperCase();
+    return (
+      s === 'COMPLETED' ||
+      s === 'FINALIZADO' ||
+      s === 'CANCELLED' ||
+      s === 'CANCELADO' ||
+      e === 'FINALIZADO' ||
+      e === 'COMPLETED' ||
+      e === 'CANCELADO' ||
+      e === 'CANCELLED'
+    );
+  }, []);
+
+  const isCancelledRideStatus = useCallback((status?: string | null, estado?: string | null): boolean => {
+    const s = String(status || '').trim().toUpperCase();
+    const e = String(estado || '').trim().toUpperCase();
+    return s === 'CANCELLED' || s === 'CANCELADO' || e === 'CANCELADO' || e === 'CANCELLED';
+  }, []);
+
+  const isRideRoleDismissedOrRated = useCallback(
+    (ride: RideSession | null | undefined, role: 'passenger' | 'driver'): boolean => {
+      if (!ride?.rideId) return true;
+      const key = `${role}:${ride.rideId}`;
+      if (dismissedRideIdsRef.current.has(key) || ratingInFlightKeysRef.current.has(key)) {
+        return true;
+      }
+      return role === 'passenger'
+        ? Boolean(ride.passengerRated || ride.calificadoPorPasajero)
+        : Boolean(ride.driverRated || ride.calificadoPorConductor);
+    },
+    []
+  );
 
   const refreshProfile = useCallback(async (options?: { silent?: boolean }) => {
     const isSilent = Boolean(options?.silent);
@@ -697,40 +767,71 @@ function MoxiApp() {
   const applyActiveRidesSnapshot = useCallback(
     async (ridesSnapshot: Awaited<ReturnType<typeof getActiveRides>>) => {
       const {
-        passengerActiveRide: pRide,
-        driverActiveRide: dRide,
-        pendingRatingPassengerRide,
-        pendingRatingDriverRide,
+        passengerActiveRide: rawPRide,
+        driverActiveRide: rawDRide,
+        pendingRatingPassengerRide: rawPendingPRide,
+        pendingRatingDriverRide: rawPendingDRide,
       } = ridesSnapshot;
+
+      const pRide =
+        rawPRide &&
+        !isTerminalRideStatus(rawPRide.status) &&
+        !dismissedRideIdsRef.current.has(`passenger:${rawPRide.rideId}`) &&
+        !ratingInFlightKeysRef.current.has(`passenger:${rawPRide.rideId}`)
+          ? rawPRide
+          : null;
+      const dRide =
+        rawDRide &&
+        !isTerminalRideStatus(rawDRide.status) &&
+        !dismissedRideIdsRef.current.has(`driver:${rawDRide.rideId}`) &&
+        !ratingInFlightKeysRef.current.has(`driver:${rawDRide.rideId}`)
+          ? rawDRide
+          : null;
 
       const offlinePassengerPending = pRide ? getPendingOfflineRecord(pRide.rideId, 'passenger') : null;
       const offlineDriverPending = dRide ? getPendingOfflineRecord(dRide.rideId, 'driver') : null;
-      const offlinePassengerRatingPending = pendingRatingPassengerRide
-        ? getPendingOfflineRecord(pendingRatingPassengerRide.rideId, 'passenger')
+      const offlinePassengerRatingPending = rawPendingPRide
+        ? getPendingOfflineRecord(rawPendingPRide.rideId, 'passenger')
         : null;
-      const offlineDriverRatingPending = pendingRatingDriverRide
-        ? getPendingOfflineRecord(pendingRatingDriverRide.rideId, 'driver')
+      const offlineDriverRatingPending = rawPendingDRide
+        ? getPendingOfflineRecord(rawPendingDRide.rideId, 'driver')
         : null;
 
       const pRatedOffline = Boolean(offlinePassengerRatingPending?.rating);
       const dRatedOffline = Boolean(offlineDriverRatingPending?.rating);
 
-      if (pendingRatingPassengerRide && !pRatedOffline) {
-        dismissedRideIdsRef.current.delete(`passenger:${pendingRatingPassengerRide.rideId}`);
+      const pendingRatingPassengerRide =
+        rawPendingPRide &&
+        !pRatedOffline &&
+        !isCancelledRideStatus(rawPendingPRide.status) &&
+        !isRideRoleDismissedOrRated(rawPendingPRide, 'passenger')
+          ? rawPendingPRide
+          : null;
+      const pendingRatingDriverRide =
+        rawPendingDRide &&
+        !dRatedOffline &&
+        !isCancelledRideStatus(rawPendingDRide.status) &&
+        !isRideRoleDismissedOrRated(rawPendingDRide, 'driver')
+          ? rawPendingDRide
+          : null;
+
+      if (pendingRatingPassengerRide) {
         clearActiveRideLocalStorage();
         setBlockingPassengerRatingRide(pendingRatingPassengerRide);
         setPassengerReceiptRated(false);
         setPassengerReceipt(pendingRatingPassengerRide);
-      } else if (!pendingRatingPassengerRide) {
+      } else {
         setBlockingPassengerRatingRide((prev) =>
-          prev && getPendingOfflineRecord(prev.rideId, 'passenger') && !getPendingOfflineRecord(prev.rideId, 'passenger')?.rating
+          prev &&
+          !isRideRoleDismissedOrRated(prev, 'passenger') &&
+          getPendingOfflineRecord(prev.rideId, 'passenger') &&
+          !getPendingOfflineRecord(prev.rideId, 'passenger')?.rating
             ? prev
             : null
         );
       }
 
-      if (pendingRatingDriverRide && !dRatedOffline) {
-        dismissedRideIdsRef.current.delete(`driver:${pendingRatingDriverRide.rideId}`);
+      if (pendingRatingDriverRide) {
         clearActiveRideLocalStorage();
         lastDriverRideIdRef.current = null;
         setDriverActiveRide(null);
@@ -740,9 +841,12 @@ function MoxiApp() {
         setShowNotificationsModal(false);
         setShowProfileModal(false);
         setShowAdminPanel(false);
-      } else if (!pendingRatingDriverRide) {
+      } else {
         setBlockingDriverRatingRide((prev) =>
-          prev && getPendingOfflineRecord(prev.rideId, 'driver') && !getPendingOfflineRecord(prev.rideId, 'driver')?.rating
+          prev &&
+          !isRideRoleDismissedOrRated(prev, 'driver') &&
+          getPendingOfflineRecord(prev.rideId, 'driver') &&
+          !getPendingOfflineRecord(prev.rideId, 'driver')?.rating
             ? prev
             : null
         );
@@ -756,7 +860,7 @@ function MoxiApp() {
         }
       } else if (pRide && offlinePassengerPending) {
         setPassengerActiveRide(null);
-        if (!offlinePassengerPending.rating) {
+        if (!offlinePassengerPending.rating && !dismissedRideIdsRef.current.has(`passenger:${pRide.rideId}`)) {
           const opt = buildOptimisticCompletedRide(offlinePassengerPending);
           setPassengerReceiptRated(false);
           setPassengerReceipt(opt);
@@ -770,25 +874,27 @@ function MoxiApp() {
           lastPassengerRideIdRef.current = null;
           const prevOffline = getPendingOfflineRecord(prevId, 'passenger');
           if (prevOffline) {
-            if (!prevOffline.rating) {
+            if (!prevOffline.rating && !dismissedRideIdsRef.current.has(`passenger:${prevId}`)) {
               const opt = buildOptimisticCompletedRide(prevOffline);
               setPassengerReceiptRated(false);
               setPassengerReceipt(opt);
               setBlockingPassengerRatingRide(opt);
             }
             handledPrev = true;
-          } else if (!dismissedRideIdsRef.current.has(`passenger:${prevId}`)) {
+          } else if (
+            !dismissedRideIdsRef.current.has(`passenger:${prevId}`) &&
+            !ratingInFlightKeysRef.current.has(`passenger:${prevId}`)
+          ) {
             const finished = await getRideById(prevId);
             if (
               finished.ride &&
-              finished.ride.status !== 'active' &&
-              !dismissedRideIdsRef.current.has(`passenger:${finished.ride.rideId}`)
+              isTerminalRideStatus(finished.ride.status) &&
+              !isRideRoleDismissedOrRated(finished.ride, 'passenger')
             ) {
-              setPassengerReceiptRated(
-                finished.ride.status === 'cancelled' || finished.passengerRated
-              );
-              setPassengerReceipt(finished.ride);
-              if (finished.ride.status !== 'cancelled' && !finished.passengerRated) {
+              const cancelled = isCancelledRideStatus(finished.ride.status);
+              setPassengerReceiptRated(cancelled || finished.passengerRated);
+              setPassengerReceipt(cancelled ? null : finished.ride);
+              if (!cancelled && !finished.passengerRated) {
                 clearActiveRideLocalStorage();
                 setBlockingPassengerRatingRide(finished.ride);
               }
@@ -796,12 +902,7 @@ function MoxiApp() {
             }
           }
         }
-        if (
-          !handledPrev &&
-          pendingRatingPassengerRide &&
-          !pRatedOffline &&
-          !dismissedRideIdsRef.current.has(`passenger:${pendingRatingPassengerRide.rideId}`)
-        ) {
+        if (!handledPrev && pendingRatingPassengerRide) {
           setPassengerReceiptRated(false);
           setPassengerReceipt(pendingRatingPassengerRide);
         }
@@ -813,7 +914,7 @@ function MoxiApp() {
         setDriverReceipt(null);
       } else if (dRide && offlineDriverPending) {
         setDriverActiveRide(null);
-        if (!offlineDriverPending.rating) {
+        if (!offlineDriverPending.rating && !dismissedRideIdsRef.current.has(`driver:${dRide.rideId}`)) {
           const opt = buildOptimisticCompletedRide(offlineDriverPending);
           setDriverReceiptRated(false);
           setDriverReceipt(opt);
@@ -827,25 +928,27 @@ function MoxiApp() {
           lastDriverRideIdRef.current = null;
           const prevOffline = getPendingOfflineRecord(prevId, 'driver');
           if (prevOffline) {
-            if (!prevOffline.rating) {
+            if (!prevOffline.rating && !dismissedRideIdsRef.current.has(`driver:${prevId}`)) {
               const opt = buildOptimisticCompletedRide(prevOffline);
               setDriverReceiptRated(false);
               setDriverReceipt(opt);
               setBlockingDriverRatingRide(opt);
             }
             handledPrev = true;
-          } else if (!dismissedRideIdsRef.current.has(`driver:${prevId}`)) {
+          } else if (
+            !dismissedRideIdsRef.current.has(`driver:${prevId}`) &&
+            !ratingInFlightKeysRef.current.has(`driver:${prevId}`)
+          ) {
             const finished = await getRideById(prevId);
             if (
               finished.ride &&
-              finished.ride.status !== 'active' &&
-              !dismissedRideIdsRef.current.has(`driver:${finished.ride.rideId}`)
+              isTerminalRideStatus(finished.ride.status) &&
+              !isRideRoleDismissedOrRated(finished.ride, 'driver')
             ) {
-              setDriverReceiptRated(
-                finished.ride.status === 'cancelled' || finished.driverRated
-              );
-              setDriverReceipt(finished.ride);
-              if (finished.ride.status !== 'cancelled' && !finished.driverRated) {
+              const cancelled = isCancelledRideStatus(finished.ride.status);
+              setDriverReceiptRated(cancelled || finished.driverRated);
+              setDriverReceipt(cancelled ? null : finished.ride);
+              if (!cancelled && !finished.driverRated) {
                 clearActiveRideLocalStorage();
                 setBlockingDriverRatingRide(finished.ride);
                 setShowNotificationsModal(false);
@@ -856,18 +959,13 @@ function MoxiApp() {
             }
           }
         }
-        if (
-          !handledPrev &&
-          pendingRatingDriverRide &&
-          !dRatedOffline &&
-          !dismissedRideIdsRef.current.has(`driver:${pendingRatingDriverRide.rideId}`)
-        ) {
+        if (!handledPrev && pendingRatingDriverRide) {
           setDriverReceiptRated(false);
           setDriverReceipt(pendingRatingDriverRide);
         }
       }
     },
-    []
+    [isTerminalRideStatus, isCancelledRideStatus, isRideRoleDismissedOrRated]
   );
 
   // Parallel initial session load: fire profile, active rides, and notifications in parallel,
@@ -977,17 +1075,33 @@ function MoxiApp() {
   const checkPendingDriverRatingGlobal = useCallback(async () => {
     if (!authReady || !uid || !isRegistered) return;
     try {
-      const { pendingDriverRide, pendingPassengerRide } = await getPendingRatingRides();
+      const { pendingDriverRide: rawDriver, pendingPassengerRide: rawPassenger } =
+        await getPendingRatingRides();
 
-      const driverOffline = pendingDriverRide
-        ? getPendingOfflineRecord(pendingDriverRide.rideId, 'driver')
+      const driverOffline = rawDriver
+        ? getPendingOfflineRecord(rawDriver.rideId, 'driver')
         : null;
-      const passengerOffline = pendingPassengerRide
-        ? getPendingOfflineRecord(pendingPassengerRide.rideId, 'passenger')
+      const passengerOffline = rawPassenger
+        ? getPendingOfflineRecord(rawPassenger.rideId, 'passenger')
         : null;
 
-      if (pendingDriverRide && !driverOffline?.rating) {
-        dismissedRideIdsRef.current.delete(`driver:${pendingDriverRide.rideId}`);
+      const pendingDriverRide =
+        rawDriver &&
+        !driverOffline?.rating &&
+        !isCancelledRideStatus(rawDriver.status) &&
+        !isRideRoleDismissedOrRated(rawDriver, 'driver')
+          ? rawDriver
+          : null;
+
+      const pendingPassengerRide =
+        rawPassenger &&
+        !passengerOffline?.rating &&
+        !isCancelledRideStatus(rawPassenger.status) &&
+        !isRideRoleDismissedOrRated(rawPassenger, 'passenger')
+          ? rawPassenger
+          : null;
+
+      if (pendingDriverRide) {
         clearActiveRideLocalStorage();
         lastDriverRideIdRef.current = null;
         setDriverActiveRide(null);
@@ -997,16 +1111,18 @@ function MoxiApp() {
         setShowNotificationsModal(false);
         setShowProfileModal(false);
         setShowAdminPanel(false);
-      } else if (!pendingDriverRide) {
+      } else {
         setBlockingDriverRatingRide((prev) =>
-          prev && getPendingOfflineRecord(prev.rideId, 'driver') && !getPendingOfflineRecord(prev.rideId, 'driver')?.rating
+          prev &&
+          !isRideRoleDismissedOrRated(prev, 'driver') &&
+          getPendingOfflineRecord(prev.rideId, 'driver') &&
+          !getPendingOfflineRecord(prev.rideId, 'driver')?.rating
             ? prev
             : null
         );
       }
 
-      if (pendingPassengerRide && !passengerOffline?.rating) {
-        dismissedRideIdsRef.current.delete(`passenger:${pendingPassengerRide.rideId}`);
+      if (pendingPassengerRide) {
         clearActiveRideLocalStorage();
         lastPassengerRideIdRef.current = null;
         setPassengerActiveRide(null);
@@ -1016,9 +1132,12 @@ function MoxiApp() {
         setShowNotificationsModal(false);
         setShowProfileModal(false);
         setShowAdminPanel(false);
-      } else if (!pendingPassengerRide) {
+      } else {
         setBlockingPassengerRatingRide((prev) =>
-          prev && getPendingOfflineRecord(prev.rideId, 'passenger') && !getPendingOfflineRecord(prev.rideId, 'passenger')?.rating
+          prev &&
+          !isRideRoleDismissedOrRated(prev, 'passenger') &&
+          getPendingOfflineRecord(prev.rideId, 'passenger') &&
+          !getPendingOfflineRecord(prev.rideId, 'passenger')?.rating
             ? prev
             : null
         );
@@ -1026,7 +1145,7 @@ function MoxiApp() {
     } catch {
       // Silent fail on transient network blip; next tick or Realtime event retries
     }
-  }, [authReady, uid, isRegistered]);
+  }, [authReady, uid, isRegistered, isCancelledRideStatus, isRideRoleDismissedOrRated]);
 
   const flushOfflineQueueNow = useCallback(
     async (options?: { manual?: boolean }) => {
@@ -1146,11 +1265,17 @@ function MoxiApp() {
           { event: '*', schema: 'public', table: 'viajes' },
           (payload) => {
             const rowNew = (payload.new || {}) as {
+              ride_id?: string;
+              status?: string;
+              estado?: string;
               driver_uid?: string;
               conductor_uid?: string;
               passenger_uid?: string;
+              calificado_por_pasajero?: boolean | null;
+              calificado_por_conductor?: boolean | null;
             };
             const rowOld = (payload.old || {}) as {
+              ride_id?: string;
               driver_uid?: string;
               conductor_uid?: string;
               passenger_uid?: string;
@@ -1163,11 +1288,32 @@ function MoxiApp() {
               rowOld.conductor_uid === uid ||
               rowOld.passenger_uid === uid ||
               (!rowNew.driver_uid && !rowNew.conductor_uid && !rowNew.passenger_uid);
-            if (touchesCurrentUser) {
-              void flushQueueRef.current();
-              void checkPendingRatingRef.current();
-              void syncLiveRef.current();
+            if (!touchesCurrentUser) return;
+
+            const rideId = rowNew.ride_id || rowOld.ride_id || '';
+            const terminalStatus = isTerminalRideStatus(rowNew.status, rowNew.estado);
+            if (terminalStatus) {
+              const isOurCurrentActive =
+                Boolean(rideId) &&
+                (lastPassengerRideIdRef.current === rideId || lastDriverRideIdRef.current === rideId);
+              const cancelledStatus = isCancelledRideStatus(rowNew.status, rowNew.estado);
+              const passengerDone =
+                rowNew.passenger_uid !== uid ||
+                rowNew.calificado_por_pasajero === true ||
+                dismissedRideIdsRef.current.has(`passenger:${rideId}`);
+              const driverDone =
+                (rowNew.driver_uid !== uid && rowNew.conductor_uid !== uid) ||
+                rowNew.calificado_por_conductor === true ||
+                dismissedRideIdsRef.current.has(`driver:${rideId}`);
+              // Ignore any Realtime event for rides already FINALIZADO / CANCELADO when not awaiting rating
+              if (!isOurCurrentActive && (cancelledStatus || (passengerDone && driverDone))) {
+                return;
+              }
             }
+
+            void flushQueueRef.current();
+            void checkPendingRatingRef.current();
+            void syncLiveRef.current();
           }
         )
         .subscribe((status: string) => {
@@ -1479,7 +1625,10 @@ function MoxiApp() {
 
   const handleRideUpdatedForRole = useCallback(
     (updatedRide: RideSession, role: 'passenger' | 'driver') => {
-      if (updatedRide.status === 'active') {
+      if (!isTerminalRideStatus(updatedRide.status)) {
+        if (dismissedRideIdsRef.current.has(`${role}:${updatedRide.rideId}`)) {
+          return;
+        }
         if (role === 'passenger') {
           setPassengerActiveRide(updatedRide);
         } else {
@@ -1489,40 +1638,38 @@ function MoxiApp() {
       }
 
       clearActiveRideLocalStorage();
-      const isCompleted = updatedRide.status === 'completed';
+      const isCancelled = isCancelledRideStatus(updatedRide.status);
 
       if (role === 'passenger' || (uid && updatedRide.passengerUid === uid)) {
         lastPassengerRideIdRef.current = null;
         setPassengerActiveRide(null);
-        if (isCompleted) {
-          setPassengerReceiptRated(Boolean(updatedRide.passengerRated));
+        if (!isCancelled && !isRideRoleDismissedOrRated(updatedRide, 'passenger')) {
+          setPassengerReceiptRated(false);
           setPassengerReceipt(updatedRide);
-          if (!updatedRide.passengerRated) {
-            setBlockingPassengerRatingRide(updatedRide);
-          }
+          setBlockingPassengerRatingRide(updatedRide);
         } else {
           setPassengerReceiptRated(true);
-          setPassengerReceipt(updatedRide);
+          setPassengerReceipt(null);
+          setBlockingPassengerRatingRide(null);
         }
       }
 
       if (role === 'driver' || (uid && updatedRide.driverUid === uid)) {
         lastDriverRideIdRef.current = null;
         setDriverActiveRide(null);
-        if (isCompleted) {
-          setDriverReceiptRated(Boolean(updatedRide.driverRated));
+        if (!isCancelled && !isRideRoleDismissedOrRated(updatedRide, 'driver')) {
+          setDriverReceiptRated(false);
           setDriverReceipt(updatedRide);
-          if (!updatedRide.driverRated) {
-            setBlockingDriverRatingRide(updatedRide);
-          }
+          setBlockingDriverRatingRide(updatedRide);
         } else {
           setDriverReceiptRated(true);
-          setDriverReceipt(updatedRide);
+          setDriverReceipt(null);
+          setBlockingDriverRatingRide(null);
         }
         void refreshDriverPlate();
       }
     },
-    [uid, refreshDriverPlate]
+    [uid, refreshDriverPlate, isTerminalRideStatus, isCancelledRideStatus, isRideRoleDismissedOrRated]
   );
 
   const handleCancelRide = async (
@@ -1556,7 +1703,7 @@ function MoxiApp() {
   const closeCompletedReceipt = useCallback(
     (ride: RideSession | null, role: 'passenger' | 'driver') => {
       if (ride?.rideId) {
-        dismissedRideIdsRef.current.add(`${role}:${ride.rideId}`);
+        markRideRoleDismissed(ride.rideId, role);
       }
 
       if (role === 'passenger') {
@@ -1574,7 +1721,7 @@ function MoxiApp() {
         setBlockingDriverRatingRide(null);
       }
     },
-    []
+    [markRideRoleDismissed]
   );
 
   const handleSubmitRating = async (
@@ -1584,7 +1731,11 @@ function MoxiApp() {
     comment: string,
     role: 'passenger' | 'driver'
   ) => {
-    const saveRatingOfflineAndContinue = () => {
+    const lockKey = `${role}:${ride.rideId}`;
+    ratingInFlightKeysRef.current.add(lockKey);
+    markRideRoleDismissed(ride.rideId, role);
+
+    const saveRatingOfflineAndNotify = () => {
       attachOfflineRating({
         ride,
         role,
@@ -1594,52 +1745,62 @@ function MoxiApp() {
         comment,
         finishAlreadySynced: !hasPendingOfflineFinish(ride.rideId),
       });
-      clearActiveRideLocalStorage();
       setRatingFeedbackNotice({
         type: 'warning',
         message:
           'Sin conexión: tu calificación quedó guardada en cola y se enviará automáticamente a Supabase al recuperar tus datos.',
       });
-      closeCompletedReceipt(ride, role);
     };
 
-    if (isDeviceOffline() || hasPendingOfflineFinish(ride.rideId)) {
-      saveRatingOfflineAndContinue();
-      return;
-    }
-
     try {
-      await submitRideReview({
-        rideId: ride.rideId,
-        rating,
-        tags,
-        comment,
-        reviewerRole: role,
-      });
-      clearActiveRideLocalStorage();
+      if (isDeviceOffline() || hasPendingOfflineFinish(ride.rideId)) {
+        saveRatingOfflineAndNotify();
+        return;
+      }
+
+      await Promise.race([
+        submitRideReview({
+          rideId: ride.rideId,
+          rating,
+          tags,
+          comment,
+          reviewerRole: role,
+        }),
+        new Promise<never>((_, reject) => {
+          window.setTimeout(
+            () => reject(new Error('Tiempo de espera agotado al guardar la calificación.')),
+            10_000
+          );
+        }),
+      ]);
+
       setRatingFeedbackNotice({
         type: 'success',
         message: '¡Calificación guardada en Supabase! Gracias por compartir tu experiencia.',
       });
-      closeCompletedReceipt(ride, role);
-      void refreshProfile({ silent: true });
-      void refreshDriverPlate();
-      void syncLiveRidesAndPlate();
-      void checkPendingDriverRatingGlobal();
     } catch (err) {
       if (isNetworkOrOfflineError(err)) {
-        saveRatingOfflineAndContinue();
-        return;
+        saveRatingOfflineAndNotify();
+      } else {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Error de red o rechazo de Supabase al guardar la calificación.';
+        setRatingFeedbackNotice({
+          type: 'error',
+          message: `No se pudo guardar tu calificación en Supabase: ${msg}`,
+        });
       }
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Error de red o rechazo de Supabase al guardar la calificación.';
-      setRatingFeedbackNotice({
-        type: 'error',
-        message: `No se pudo guardar tu calificación en Supabase: ${msg}`,
-      });
-      throw err;
+    } finally {
+      ratingInFlightKeysRef.current.delete(lockKey);
+      markRideRoleDismissed(ride.rideId, role);
+      clearActiveRideLocalStorage();
+      closeCompletedReceipt(ride, role);
+      setShowNotificationsModal(false);
+      setShowProfileModal(false);
+      setShowAdminPanel(false);
+      void refreshProfile({ silent: true });
+      void refreshDriverPlate();
     }
   };
 

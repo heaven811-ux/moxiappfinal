@@ -870,6 +870,9 @@ export function LiveTaximeter({
       );
     } finally {
       setFinishingGps(false);
+      setShowDriverRouteFinishModal(false);
+      setShowPassengerFinishConfirm(false);
+      setShowArrivalAlertModal(false);
     }
   };
 
@@ -2204,14 +2207,14 @@ export function CompletedReceipt({
     setSaving(true);
     try {
       await onSubmitRating(rating, selectedTags, comment.trim());
-      setJustSubmitted(true);
-      onDismiss();
     } catch (err) {
       setRatingError(
         err instanceof Error ? err.message : 'No se pudo guardar tu calificación en Supabase.'
       );
     } finally {
       setSaving(false);
+      setJustSubmitted(true);
+      onDismiss();
     }
   };
 

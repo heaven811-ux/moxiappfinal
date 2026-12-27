@@ -1030,7 +1030,8 @@ export async function getPendingRatingRides(): Promise<{
 
 export function clearActiveRideLocalStorage(): void {
   if (typeof window === 'undefined') return;
-  const activeRideKeyPattern = /(active_?ride|viaje_?activo|moxi_?ride|motoya_?ride|taximeter|taximetro|current_?ride)/i;
+  const activeRideKeyPattern =
+    /(active_?ride|viaje_?activo|moxi_?ride|motoya_?ride|taximeter|taximetro|current_?ride|moxi_overtime_|moxi_trip_dist_|moxi_trip_chat_)/i;
   for (const storage of [window.localStorage, window.sessionStorage]) {
     try {
       const keysToDelete: string[] = [];

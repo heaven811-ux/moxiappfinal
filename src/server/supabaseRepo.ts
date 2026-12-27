@@ -4975,6 +4975,7 @@ function mergeViajeGpsTrace(row: ViajeRow): ViajeStartEndGpsTrace {
 }
 
 const calificacionesFallbackMap = new Map<string, CalificacionRow>();
+const viajeRoleRatedFallbackMap = new Set<string>();
 
 function isMissingCalificacionesTableError(err: { message?: string; code?: string } | null): boolean {
   if (!err) return false;
@@ -5283,14 +5284,23 @@ async function getRideRatingFlags(
   let passengerRated =
     calificadoPorPasajero === true ||
     Boolean(legacyPassengerRating) ||
+    viajeRoleRatedFallbackMap.has(`${rideId}::passenger`) ||
     calificacionesFallbackMap.has(`${rideId}::${passengerUid}::passenger`);
   let driverRated =
     calificadoPorConductor === true ||
+    viajeRoleRatedFallbackMap.has(`${rideId}::driver`) ||
     calificacionesFallbackMap.has(`${rideId}::${driverUid}::driver`);
+
+  for (const fallbackRow of calificacionesFallbackMap.values()) {
+    if (fallbackRow.viaje_id !== rideId) continue;
+    const role = String(fallbackRow.evaluador_rol || '').toLowerCase();
+    if (role === 'passenger' || role === 'pasajero') passengerRated = true;
+    if (role === 'driver' || role === 'conductor') driverRated = true;
+  }
 
   const { data, error } = await sb
     .from('calificaciones')
-    .select('evaluador_rol')
+    .select('*')
     .eq('viaje_id', rideId);
 
   if (!error && Array.isArray(data)) {
@@ -5302,9 +5312,12 @@ async function getRideRatingFlags(
       const role = String(row.evaluador_rol || '').toLowerCase();
       if (role === 'passenger' || role === 'pasajero') {
         passengerRated = true;
-      }
-      if (role === 'driver' || role === 'conductor') {
+      } else if (role === 'driver' || role === 'conductor') {
         driverRated = true;
+      } else {
+        const evalUid = String(row.evaluador_uid || row.evaluador_id || '').trim();
+        if (evalUid && evalUid === passengerUid) passengerRated = true;
+        if (evalUid && evalUid === driverUid) driverRated = true;
       }
     }
   }
@@ -5570,14 +5583,15 @@ async function enrichViajeForViewer(row: ViajeRow, viewerUid: string): Promise<V
 }
 
 function isViajeFinishedStatus(row: Pick<ViajeRow, 'status' | 'estado'>): boolean {
-  const s = String(row.status || '').trim();
-  const e = String(row.estado || '').trim();
-  return (
-    s === 'completed' ||
-    s === 'FINALIZADO' ||
-    e === 'FINALIZADO' ||
-    e === 'completed'
-  );
+  const s = String(row.status || '').trim().toUpperCase();
+  const e = String(row.estado || '').trim().toUpperCase();
+  return s === 'COMPLETED' || s === 'FINALIZADO' || e === 'FINALIZADO' || e === 'COMPLETED';
+}
+
+function isViajeCancelledStatus(row: Pick<ViajeRow, 'status' | 'estado'>): boolean {
+  const s = String(row.status || '').trim().toUpperCase();
+  const e = String(row.estado || '').trim().toUpperCase();
+  return s === 'CANCELLED' || s === 'CANCELADO' || e === 'CANCELADO' || e === 'CANCELLED';
 }
 
 export async function getPendingUnratedRideForRole(
@@ -5628,7 +5642,9 @@ export async function getPendingUnratedRideForRole(
     }
   }
 
-  const finishedRows = Array.from(rowsById.values()).filter((row) => isViajeFinishedStatus(row));
+  const finishedRows = Array.from(rowsById.values()).filter(
+    (row) => isViajeFinishedStatus(row) && !isViajeCancelledStatus(row)
+  );
   if (finishedRows.length === 0) {
     return null;
   }
@@ -5694,8 +5710,20 @@ export async function getActiveViajesForUser(uid: string) {
   throwIfError(passengerRes.error, 'viajes.activePassenger');
   throwIfError(driverRes.error, 'viajes.activeDriver');
 
-  const rawPassengerRide = (passengerRes.data as ViajeRow | null) ?? null;
-  const rawDriverRide = (driverRes.data as ViajeRow | null) ?? null;
+  const candidatePassenger = (passengerRes.data as ViajeRow | null) ?? null;
+  const candidateDriver = (driverRes.data as ViajeRow | null) ?? null;
+  const rawPassengerRide =
+    candidatePassenger &&
+    !isViajeFinishedStatus(candidatePassenger) &&
+    !isViajeCancelledStatus(candidatePassenger)
+      ? candidatePassenger
+      : null;
+  const rawDriverRide =
+    candidateDriver &&
+    !isViajeFinishedStatus(candidateDriver) &&
+    !isViajeCancelledStatus(candidateDriver)
+      ? candidateDriver
+      : null;
 
   const [passengerActiveRide, driverActiveRide, pendingRatingPassengerRide, pendingRatingDriverRide] =
     await Promise.all([
@@ -7385,10 +7413,31 @@ export async function submitViajeReview(params: {
     (err as Error & { statusCode?: number }).statusCode = 403;
     throw err;
   }
-  if (!isViajeFinishedStatus(existing)) {
-    const err = new Error('Solo puedes calificar viajes finalizados.');
+  if (isViajeCancelledStatus(existing)) {
+    const err = new Error('Este viaje fue cancelado y no requiere calificación.');
     (err as Error & { statusCode?: number }).statusCode = 400;
     throw err;
+  }
+  if (!isViajeFinishedStatus(existing)) {
+    // Ensure ride is finalized immediately in Supabase if rating arrived while still active
+    const finishNowIso = new Date().toISOString();
+    const { error: autoFinErr } = await sb
+      .from('viajes')
+      .update({
+        status: 'completed',
+        ended_by: isParticipantDriver ? 'driver' : 'passenger',
+        ended_at: finishNowIso,
+        updated_at: finishNowIso,
+      })
+      .eq('ride_id', params.rideId)
+      .eq('status', 'active');
+    if (autoFinErr) {
+      console.warn('[viajes.autoFinishOnReview]', autoFinErr.message);
+    }
+    existing.status = 'completed';
+    clearRideGpsState(params.rideId);
+    rideDispatchRuntimeMap.delete(params.rideId);
+    viajeOvertimeFallbackMap.delete(params.rideId);
   }
 
   // Strictly determine WHICH role is submitting so passenger & driver ratings are 100% independent
@@ -7468,6 +7517,7 @@ export async function submitViajeReview(params: {
   };
 
   calificacionesFallbackMap.set(`${params.rideId}::${params.actorUid}::${evaluadorRol}`, calRow);
+  viajeRoleRatedFallbackMap.add(`${params.rideId}::${evaluadorRol}`);
 
   let calErr: { code?: string; message: string } | null = null;
   if (hadExistingReviewForRole) {
@@ -7599,12 +7649,13 @@ export async function submitViajeReview(params: {
     throwIfError(calErr, 'calificaciones.upsert');
   }
 
-  // Mirror ONLY the submitting role's rating flag onto `viajes` (never touch the other role's flag!)
+  // Mirror ONLY the submitting role's rating flag onto `viajes` and keep status completed/FINALIZADO
   if (actingAsPassenger) {
     let updErr = (
       await sb
         .from('viajes')
         .update({
+          status: 'completed',
           rating: safeRating,
           review_comment: mergedCommentWithTags,
           reviewed_at: nowIso,
@@ -7612,20 +7663,19 @@ export async function submitViajeReview(params: {
           updated_at: nowIso,
         })
         .eq('ride_id', params.rideId)
-        .eq('passenger_uid', params.actorUid)
     ).error;
     if (updErr && isMissingViajeCalificadoFlagError(updErr)) {
       updErr = (
         await sb
           .from('viajes')
           .update({
+            status: 'completed',
             rating: safeRating,
             review_comment: mergedCommentWithTags,
             reviewed_at: nowIso,
             updated_at: nowIso,
           })
           .eq('ride_id', params.rideId)
-          .eq('passenger_uid', params.actorUid)
       ).error;
     }
     if (updErr) {
@@ -7636,6 +7686,7 @@ export async function submitViajeReview(params: {
     const { error: drvFlagErr } = await sb
       .from('viajes')
       .update({
+        status: 'completed',
         calificado_por_conductor: true,
         updated_at: nowIso,
       })
@@ -8251,6 +8302,7 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
   viajeMeetupFallbackCache.clear();
   rideDispatchRuntimeMap.clear();
   calificacionesFallbackMap.clear();
+  viajeRoleRatedFallbackMap.clear();
   splitStatusMissingCache.clear();
   officialTariffCacheAtMs = 0;
   invalidateAuthorityConfigSnapshotCache();
