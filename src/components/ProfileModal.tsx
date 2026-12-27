@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  evaluateDocumentExpiration,
   evaluateLicenseExpiration,
   getRequiredKycDocsForRole,
   isLowRatingBlocked,
@@ -23,6 +24,7 @@ import {
   type MotorcyclePlate,
   resolveDriverStatus,
   resolvePassengerStatus,
+  resolveVehicleType,
   type UserProfile,
 } from '../types/motoya';
 import { getMyPlate, getPlateByCode, getUserKycDocsFull, createSupportTicket } from '../lib/supabaseService';
@@ -67,7 +69,11 @@ const DOC_CAPTURE_META: Record<
   },
   plate_photo: {
     title: 'Foto de placa en vivo',
-    helperText: 'Fotografía nítida de la placa de tu motocicleta.',
+    helperText: 'Fotografía nítida de la placa de tu vehículo.',
+  },
+  vehicle_photo: {
+    title: 'Foto del vehículo / moto',
+    helperText: 'Fotografía clara de cuerpo entero del vehículo.',
   },
 };
 
@@ -179,10 +185,13 @@ export function ProfileModal({
     setPhotos((prev) => ({ ...prev, [docType]: dataUrl }));
     setReplacingDoc(docType);
     try {
+      const vehicleType = plateSummary ? resolveVehicleType(plateSummary) : undefined;
+      const plate = plateSummary?.plate || userProfile.activePlate || undefined;
       const res = await replaceMyKycPhoto(
         docType,
         dataUrl,
-        docType === 'driver_license' && licenseExpiry ? licenseExpiry : undefined
+        docType === 'driver_license' && licenseExpiry ? licenseExpiry : undefined,
+        vehicleType || plate ? { vehicleType, plate } : undefined
       );
       setPhotos((prev) => ({
         ...prev,
@@ -245,7 +254,9 @@ export function ProfileModal({
   };
 
   const hasVehicleOrDriverDocs = isDriverRole;
-  const expectedDocs: KycDocType[] = [...roleRequiredDocs];
+  const expectedDocs: KycDocType[] = hasVehicleOrDriverDocs
+    ? [...roleRequiredDocs, 'plate_photo', 'vehicle_photo']
+    : [...roleRequiredDocs];
 
   const unmappedStorageFiles = isDriverRole
     ? storageFiles.filter(
@@ -537,16 +548,39 @@ export function ProfileModal({
                   </div>
 
                   {hasVehicleOrDriverDocs && (plateSummary || userProfile.activePlate) && (
-                    <div className="rounded-xl bg-[#111827] text-white p-3.5 flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-[11px] text-slate-400">Placa registrada</div>
-                        <div className="mt-0.5 inline-block px-2.5 py-0.5 rounded bg-[#FACC15] text-[#111827] font-mono-tabular text-sm font-bold tracking-wider">
-                          {plateSummary?.plate || userProfile.activePlate}
+                    <div className="rounded-xl bg-[#111827] text-white p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div>
+                          <div className="text-[11px] text-slate-400">Placa registrada</div>
+                          <div className="mt-0.5 inline-block px-2.5 py-0.5 rounded bg-[#FACC15] text-[#111827] font-mono-tabular text-sm font-bold tracking-wider">
+                            {plateSummary?.plate || userProfile.activePlate}
+                          </div>
                         </div>
+                        {plateSummary && (
+                          <div className="text-right text-xs text-slate-300">
+                            {plateSummary.motoBrand} {plateSummary.motoModel} ({plateSummary.motoColor})
+                          </div>
+                        )}
                       </div>
                       {plateSummary && (
-                        <div className="text-right text-xs text-slate-300">
-                          {plateSummary.motoBrand} {plateSummary.motoModel} ({plateSummary.motoColor})
+                        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-white/10">
+                          {(() => {
+                            const soatStatus = evaluateDocumentExpiration(plateSummary.soatVencimiento, 'SOAT');
+                            const tecStatus = evaluateDocumentExpiration(
+                              plateSummary.tecnomecanicaVencimiento,
+                              'Tecnomecánica'
+                            );
+                            return (
+                              <>
+                                <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${soatStatus.badgeClass}`}>
+                                  {soatStatus.label}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${tecStatus.badgeClass}`}>
+                                  {tecStatus.label}
+                                </span>
+                              </>
+                            );
+                          })()}
                         </div>
                       )}
                     </div>

@@ -33,6 +33,7 @@ import {
   adminApproveUserKycPhoto,
   adminDeleteUserKycPhoto,
   adminUpdateUserAndPhotos,
+  adminUpdateVehicleDossier,
   type AdminApplicationsFilter,
   activateViajeByPassengerPlateVerification,
   activateViajeOvertime,
@@ -707,6 +708,7 @@ app.use('/api/registro/solicitud', express.json({ limit: '6mb' }));
 app.use('/api/registro/sincronizar', express.json({ limit: '6mb' }));
 app.use('/api/usuario/kyc-doc/reemplazar', express.json({ limit: '4mb' }));
 app.use('/api/admin/usuarios/:uid/editar', express.json({ limit: '10mb' }));
+app.use('/api/admin/usuarios/:uid/vehiculo/editar', express.json({ limit: '10mb' }));
 app.use('/api/vehiculos/leer-placa', express.json({ limit: '2mb' }));
 app.use('/api/vehiculos/verificar-placa-conectar', express.json({ limit: '2mb' }));
 app.use('/api/viajes/:rideId/validar-placa-pasajero', express.json({ limit: '2mb' }));
@@ -858,11 +860,31 @@ app.post(
       return;
     }
 
+    const vehicleType = parseOptionalVehicleType(body.vehicleType) || undefined;
+    const plate =
+      typeof body.plate === 'string' && body.plate.trim()
+        ? body.plate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+        : undefined;
+    const rawSoatExpiry = body.soatVencimiento ?? body.soatExpiry;
+    const soatVencimiento =
+      typeof rawSoatExpiry === 'string' && rawSoatExpiry.trim()
+        ? normalizeLicenseExpiryDate(rawSoatExpiry)
+        : undefined;
+    const rawTecnoExpiry = body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry;
+    const tecnomecanicaVencimiento =
+      typeof rawTecnoExpiry === 'string' && rawTecnoExpiry.trim()
+        ? normalizeLicenseExpiryDate(rawTecnoExpiry)
+        : undefined;
+
     const result = await replaceUserKycDocument({
       uid: req.authUser!.uid,
       docType,
       imageDataUrl,
       licenseExpiry,
+      soatVencimiento,
+      tecnomecanicaVencimiento,
+      vehicleType,
+      plate,
     });
 
     res.json(result);
@@ -1147,6 +1169,14 @@ app.post(
       }
     }
 
+    const soatVencimiento = normalizeLicenseExpiryDate(body.soatVencimiento ?? body.soatExpiry);
+    const tecnomecanicaVencimiento = normalizeLicenseExpiryDate(
+      body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry
+    );
+    const licenciaVencimiento = normalizeLicenseExpiryDate(
+      body.licenciaVencimiento ?? body.licenseExpiry
+    );
+
     const result = await registerOrUpdateDriverVehicle({
       uid: req.authUser!.uid,
       plate: cleanPlate,
@@ -1155,6 +1185,9 @@ app.post(
       motoModel,
       motoColor,
       photos,
+      soatVencimiento,
+      tecnomecanicaVencimiento,
+      licenciaVencimiento,
       setAsActive,
     });
     res.status(201).json(result);
@@ -3387,6 +3420,12 @@ app.post(
       licenseExpiry: isDriverRole
         ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
         : null,
+      soatVencimiento: isDriverRole
+        ? normalizeLicenseExpiryDate(body.soatVencimiento ?? body.soatExpiry)
+        : null,
+      tecnomecanicaVencimiento: isDriverRole
+        ? normalizeLicenseExpiryDate(body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry)
+        : null,
       aceptoTerminos: body.aceptoTerminos === true ? true : existing?.acepto_terminos,
       fechaAceptacionTerminos:
         typeof body.fechaAceptacionTerminos === 'string' && !Number.isNaN(Date.parse(body.fechaAceptacionTerminos))
@@ -3407,8 +3446,14 @@ app.get(
       res.json({ application: null });
       return;
     }
-    const veh = await getVehiculoByDriverUid(req.authUser!.uid, user.active_plate);
-    res.json({ application: buildKycApplicationView(user, veh) });
+    const isPass = String(user.role || '').trim().toLowerCase() === 'passenger';
+    const [veh, allVehs] = isPass
+      ? [null, []]
+      : await Promise.all([
+          getVehiculoByDriverUid(req.authUser!.uid, user.active_plate),
+          listVehiculosByDriverUid(req.authUser!.uid).catch(() => []),
+        ]);
+    res.json({ application: buildKycApplicationView(user, veh, undefined, allVehs) });
   })
 );
 
@@ -3678,7 +3723,7 @@ app.get(
       return;
     }
     const full = await listUserKycSignedUrlsFull(targetUid);
-    res.json({ photos: full.photos, storageFiles: full.storageFiles });
+    res.json({ photos: full.photos, storageFiles: full.storageFiles, vehicles: full.vehicles });
   })
 );
 
@@ -3715,6 +3760,11 @@ app.post(
     const rawDocType = typeof body.docType === 'string' ? body.docType.trim() : '';
     const docType = rawDocType ? (rawDocType as KycDocType) : null;
     const storagePath = typeof body.storagePath === 'string' ? body.storagePath.trim() : '';
+    const vehicleType = parseOptionalVehicleType(body.vehicleType) || null;
+    const plate =
+      typeof body.plate === 'string' && body.plate.trim()
+        ? body.plate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+        : null;
 
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
       res.status(400).json({ error: 'UID de usuario inválido.' });
@@ -3744,6 +3794,8 @@ app.post(
       targetUid,
       docType,
       storagePath: storagePath || null,
+      vehicleType,
+      plate,
       reviewerUid: req.authUser!.uid,
       reviewerEmail: req.authUser!.email || req.authUser!.uid,
       reviewerRole,
@@ -3764,6 +3816,11 @@ app.post(
     const docType = rawDocType ? (rawDocType as KycDocType) : null;
     const storagePath = typeof body.storagePath === 'string' ? body.storagePath.trim() : '';
     const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : '';
+    const vehicleType = parseOptionalVehicleType(body.vehicleType) || null;
+    const plate =
+      typeof body.plate === 'string' && body.plate.trim()
+        ? body.plate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+        : null;
 
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
       res.status(400).json({ error: 'UID de usuario inválido.' });
@@ -3793,6 +3850,8 @@ app.post(
       targetUid,
       docType,
       storagePath: storagePath || null,
+      vehicleType,
+      plate,
       reason,
       reviewerUid: req.authUser!.uid,
       reviewerEmail: req.authUser!.email || req.authUser!.uid,
@@ -3828,16 +3887,33 @@ app.post(
       typeof body.emergencyContactPhone === 'string'
         ? body.emergencyContactPhone.replace(/\D/g, '').slice(0, 15)
         : undefined;
+    const originalPlate =
+      typeof body.originalPlate === 'string'
+        ? body.originalPlate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+        : undefined;
     const plate =
       typeof body.plate === 'string'
         ? body.plate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
         : undefined;
+    const vehicleType = parseOptionalVehicleType(body.vehicleType) || undefined;
     const motoBrand =
       typeof body.motoBrand === 'string' ? body.motoBrand.trim().slice(0, 50) : undefined;
     const motoModel =
       typeof body.motoModel === 'string' ? body.motoModel.trim().slice(0, 50) : undefined;
     const motoColor =
       typeof body.motoColor === 'string' ? body.motoColor.trim().slice(0, 40) : undefined;
+
+    const parseOptionalExpiry = (val: unknown): string | null | undefined => {
+      if (val === undefined) return undefined;
+      if (val === null || val === '') return null;
+      if (typeof val === 'string') return normalizeLicenseExpiryDate(val);
+      return undefined;
+    };
+    const soatVencimiento = parseOptionalExpiry(body.soatVencimiento ?? body.soatExpiry);
+    const tecnomecanicaVencimiento = parseOptionalExpiry(
+      body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry
+    );
+    const licenciaVencimiento = parseOptionalExpiry(body.licenciaVencimiento ?? body.licenseExpiry);
 
     if (fullName !== undefined && fullName.length < 2) {
       res.status(400).json({ error: 'El nombre completo debe tener al menos 2 caracteres.' });
@@ -3886,10 +3962,134 @@ app.post(
       city,
       emergencyContactName,
       emergencyContactPhone,
+      originalPlate,
       plate,
+      vehicleType,
       motoBrand,
       motoModel,
       motoColor,
+      soatVencimiento,
+      tecnomecanicaVencimiento,
+      licenciaVencimiento,
+      photos: validatedPhotos,
+      deleteDocTypes,
+      reviewerUid: req.authUser!.uid,
+      reviewerEmail: req.authUser!.email || req.authUser!.uid,
+      reviewerRole,
+    });
+
+    res.json(result);
+  })
+);
+
+app.post(
+  '/api/admin/usuarios/:uid/vehiculo/editar',
+  requireFirebaseAuth,
+  requireSupportOrAdmin,
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      res.status(400).json({ error: 'UID de usuario inválido.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const originalPlate =
+      typeof body.originalPlate === 'string'
+        ? body.originalPlate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+        : '';
+    if (!originalPlate) {
+      res.status(400).json({ error: 'Debes indicar la placa original del vehículo a actualizar.' });
+      return;
+    }
+
+    const plate =
+      typeof body.plate === 'string'
+        ? body.plate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+        : undefined;
+    if (plate !== undefined && !isValidPlate(plate)) {
+      res.status(400).json({ error: 'La placa ingresada no tiene un formato válido (5 a 8 caracteres).' });
+      return;
+    }
+
+    const vehicleType = parseOptionalVehicleType(body.vehicleType) || undefined;
+    const motoBrand =
+      typeof body.motoBrand === 'string' ? body.motoBrand.trim().slice(0, 50) : undefined;
+    const motoModel =
+      typeof body.motoModel === 'string' ? body.motoModel.trim().slice(0, 50) : undefined;
+    const motoColor =
+      typeof body.motoColor === 'string' ? body.motoColor.trim().slice(0, 40) : undefined;
+
+    const parseOptionalExpiry = (val: unknown, label: string): { valid: boolean; value: string | null | undefined } => {
+      if (val === undefined) return { valid: true, value: undefined };
+      if (val === null || val === '') return { valid: true, value: null };
+      if (typeof val === 'string') {
+        const clean = normalizeLicenseExpiryDate(val);
+        if (!clean) {
+          res.status(400).json({
+            error: `La fecha de vencimiento de ${label} debe tener formato YYYY-MM-DD válido.`,
+          });
+          return { valid: false, value: undefined };
+        }
+        return { valid: true, value: clean };
+      }
+      return { valid: true, value: undefined };
+    };
+
+    const soatParsed = parseOptionalExpiry(body.soatVencimiento ?? body.soatExpiry, 'SOAT');
+    if (!soatParsed.valid) return;
+    const tecnoParsed = parseOptionalExpiry(
+      body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry,
+      'Tecnomecánica'
+    );
+    if (!tecnoParsed.valid) return;
+    const licParsed = parseOptionalExpiry(
+      body.licenciaVencimiento ?? body.licenseExpiry,
+      'Licencia de Conducción'
+    );
+    if (!licParsed.valid) return;
+
+    const rawPhotos =
+      body.photos && typeof body.photos === 'object' && !Array.isArray(body.photos)
+        ? (body.photos as Record<string, unknown>)
+        : {};
+    const validatedPhotos: Partial<Record<KycDocType, string>> = {};
+    for (const docType of ALL_KYC_DOC_TYPES) {
+      const candidate = rawPhotos[docType];
+      if (candidate !== undefined && candidate !== null && candidate !== '') {
+        if (!isValidLiveImageDataUrl(candidate)) {
+          res.status(400).json({
+            error: `La fotografía "${docType}" no es una imagen JPEG/PNG/WebP válida o excede el tamaño máximo permitido.`,
+          });
+          return;
+        }
+        validatedPhotos[docType] = candidate;
+      }
+    }
+
+    const rawDeletes = Array.isArray(body.deleteDocTypes) ? body.deleteDocTypes : [];
+    const deleteDocTypes: KycDocType[] = rawDeletes.filter(
+      (d): d is KycDocType => typeof d === 'string' && ALL_KYC_DOC_TYPES.includes(d as KycDocType)
+    );
+
+    const { actorAuthority } = await assertActorCanManageTarget({
+      actorUid: req.authUser!.uid,
+      targetUid,
+      action: 'edit',
+    });
+    const reviewerRole = actorAuthority !== 'USER' ? actorAuthority : 'SOPORTE';
+
+    const result = await adminUpdateVehicleDossier({
+      targetUid,
+      originalPlate,
+      plate,
+      vehicleType,
+      motoBrand,
+      motoModel,
+      motoColor,
+      soatVencimiento: soatParsed.value,
+      tecnomecanicaVencimiento: tecnoParsed.value,
+      licenciaVencimiento: licParsed.value,
       photos: validatedPhotos,
       deleteDocTypes,
       reviewerUid: req.authUser!.uid,

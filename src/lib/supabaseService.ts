@@ -103,6 +103,9 @@ interface VehiculoDto {
   documentos_pendientes?: KycDocType[];
   licencia_conduccion_url?: string | null;
   licencia_vencimiento?: string | null;
+  soat_vencimiento?: string | null;
+  tecnomecanica_vencimiento?: string | null;
+  foto_vehiculo_path?: string;
   created_at: string;
   updated_at: string;
 }
@@ -305,6 +308,9 @@ function mapVehiculoDto(dto: VehiculoDto): MotorcyclePlate {
     missingDocs: Array.isArray(dto.documentos_pendientes) ? dto.documentos_pendientes : undefined,
     licenciaConduccionUrl: dto.licencia_conduccion_url ?? null,
     licenciaVencimiento: dto.licencia_vencimiento ?? null,
+    soatVencimiento: dto.soat_vencimiento ?? null,
+    tecnomecanicaVencimiento: dto.tecnomecanica_vencimiento ?? null,
+    fotoVehiculoPath: dto.foto_vehiculo_path || undefined,
     createdAt: toAppTimestamp(dto.created_at),
     updatedAt: toAppTimestamp(dto.updated_at),
   };
@@ -710,6 +716,9 @@ export async function registerAdditionalVehicle(params: {
   motoModel: string;
   motoColor: string;
   photos?: Partial<Record<KycDocType, string>>;
+  soatVencimiento?: string;
+  tecnomecanicaVencimiento?: string;
+  licenciaVencimiento?: string;
   setAsActive?: boolean;
 }): Promise<{
   vehicle: MotorcyclePlate;

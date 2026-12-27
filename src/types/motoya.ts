@@ -18,7 +18,8 @@ export type KycDocType =
   | 'soat'
   | 'property_card'
   | 'selfie_with_id'
-  | 'plate_photo';
+  | 'plate_photo'
+  | 'vehicle_photo';
 export type RideStatus = 'active' | 'completed' | 'cancelled';
 export type EndedBy = 'none' | 'passenger' | 'driver';
 export type DriverServiceStatus = 'DESCONECTADO' | 'DISPONIBLE' | 'OCUPADO_EN_VIAJE';
@@ -113,7 +114,38 @@ export const KYC_DOC_LABELS: Record<KycDocType, string> = {
   property_card: 'Tarjeta de Propiedad',
   selfie_with_id: 'Selfie con cédula',
   plate_photo: 'Foto de placa en vivo',
+  vehicle_photo: 'Foto del vehículo / moto',
 };
+
+export interface VehicleDossierRecord {
+  plate: string;
+  vehicleType: VehicleType;
+  motoBrand: string;
+  motoModel: string;
+  motoColor: string;
+  verificationStatus: AccountStatus;
+  isAvailable: boolean;
+  isBlocked: boolean;
+  isActivePlate: boolean;
+  soatVencimiento?: string | null;
+  tecnomecanicaVencimiento?: string | null;
+  licenciaVencimiento?: string | null;
+  fotoVehiculoPath?: string;
+  docs: {
+    vehicle_photo?: string;
+    plate_photo?: string;
+    property_card?: string;
+    soat?: string;
+    driver_license?: string;
+  };
+  docPaths?: {
+    vehicle_photo?: string;
+    plate_photo?: string;
+    property_card?: string;
+    soat?: string;
+    driver_license?: string;
+  };
+}
 
 export const PASSENGER_KYC_DOC_ORDER: readonly KycDocType[] = [
   'profile_live',
@@ -377,6 +409,9 @@ export interface MotorcyclePlate {
   missingDocs?: KycDocType[];
   licenciaConduccionUrl?: string | null;
   licenciaVencimiento?: string | null;
+  soatVencimiento?: string | null;
+  tecnomecanicaVencimiento?: string | null;
+  fotoVehiculoPath?: string;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -475,6 +510,47 @@ export function evaluateLicenseExpiration(dateIso?: string | null): LicenseExpir
     daysRemaining,
     label: `Activa · Vence ${clean}`,
     shortLabel: `Activa (${clean})`,
+    badgeClass: 'bg-emerald-100 border-emerald-400 text-emerald-900',
+  };
+}
+
+export function evaluateDocumentExpiration(
+  dateIso?: string | null,
+  docName = 'Documento'
+): LicenseExpirationStatus {
+  const clean = normalizeLicenseDateIso(dateIso);
+  if (!clean) {
+    return {
+      state: 'missing',
+      dateIso: null,
+      daysRemaining: null,
+      label: 'Sin fecha registrada',
+      shortLabel: 'Sin fecha',
+      badgeClass: 'bg-slate-100 border-slate-300 text-slate-700',
+    };
+  }
+  const todayIso = getBogotaTodayIso();
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  const [ey, em, ed] = clean.split('-').map(Number);
+  const diffMs = Date.UTC(ey, em - 1, ed) - Date.UTC(ty, tm - 1, td);
+  const daysRemaining = Math.round(diffMs / 86_400_000);
+
+  if (daysRemaining < 0) {
+    return {
+      state: 'expired',
+      dateIso: clean,
+      daysRemaining,
+      label: `${docName} VENCIDO (${clean})`,
+      shortLabel: `VENCIDO · ${clean}`,
+      badgeClass: 'bg-red-100 border-red-400 text-red-900',
+    };
+  }
+  return {
+    state: 'active',
+    dateIso: clean,
+    daysRemaining,
+    label: `${docName} Vigente · Vence ${clean}`,
+    shortLabel: `Vigente · ${clean}`,
     badgeClass: 'bg-emerald-100 border-emerald-400 text-emerald-900',
   };
 }

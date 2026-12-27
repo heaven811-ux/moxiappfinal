@@ -15,7 +15,6 @@ import {
   Crown,
   DollarSign,
   ExternalLink,
-  Eye,
   Headphones,
   History,
   Lock,
@@ -44,6 +43,7 @@ import {
   DEFAULT_OFFICIAL_TARIFF,
   type DriverAccountStatus,
   DRIVER_KYC_DOC_ORDER,
+  evaluateDocumentExpiration,
   evaluateLicenseExpiration,
   formatCop,
   formatDuration,
@@ -60,6 +60,8 @@ import {
   type RideSession,
   type SupportTicket,
   type SupportTicketStatus,
+  type VehicleDossierRecord,
+  type VehicleType,
 } from '../types/motoya';
 import {
   type AdminDirectUsuariosResponse,
@@ -68,6 +70,7 @@ import {
   adminApproveUserKycPhoto,
   adminDeleteUserKycPhoto,
   adminUpdateUserAndPhotos,
+  adminUpdateVehicleDossierApi,
   admitirUsuarioApi,
   desbloquearUsuarioApi,
   executeAdminTestingReset,
@@ -94,6 +97,7 @@ import {
 import { fetchOfficialTariff, getBrowserSupabaseClient } from '../lib/supabaseService';
 import { clearBrowserTestStoragePreservingSession } from '../lib/firebase';
 import { ReliabilityNameTag } from './ReliabilityBadge';
+import { AdminVehicleDossiersSection } from './AdminVehicleDossiersSection';
 
 const ROLE_LABELS: Record<string, string> = {
   passenger: 'Pasajero',
@@ -274,10 +278,11 @@ const ADMIN_EDIT_DOC_ORDER: readonly KycDocType[] = [
   'cedula_front',
   'cedula_back',
   'selfie_with_id',
-  'driver_license',
-  'soat',
-  'property_card',
+  'vehicle_photo',
   'plate_photo',
+  'property_card',
+  'soat',
+  'driver_license',
 ];
 
 interface AdminPanelProps {
@@ -319,6 +324,7 @@ export function AdminPanel({
   const [expandedUid, setExpandedUid] = useState<string | null>(null);
   const [photoCache, setPhotoCache] = useState<Record<string, Partial<Record<KycDocType, string>>>>({});
   const [storageFilesCache, setStorageFilesCache] = useState<Record<string, KycStorageFileEntry[]>>({});
+  const [vehiclesCache, setVehiclesCache] = useState<Record<string, VehicleDossierRecord[]>>({});
   const [loadingPhotosUid, setLoadingPhotosUid] = useState<string | null>(null);
   const [adminNotes, setAdminNotes] = useState<Record<string, string>>({});
   const [provisionalPickerUid, setProvisionalPickerUid] = useState<string | null>(null);
@@ -331,6 +337,8 @@ export function AdminPanel({
     uid: string;
     docType?: KycDocType | null;
     storagePath?: string | null;
+    vehicleType?: VehicleType | null;
+    plate?: string | null;
     label: string;
     reasonSource: 'kyc' | 'users';
     userName: string;
@@ -482,6 +490,9 @@ export function AdminPanel({
     motoBrand: string;
     motoModel: string;
     motoColor: string;
+    soatVencimiento: string;
+    tecnomecanicaVencimiento: string;
+    licenciaVencimiento: string;
   }>({
     fullName: '',
     phone: '',
@@ -493,6 +504,9 @@ export function AdminPanel({
     motoBrand: '',
     motoModel: '',
     motoColor: '',
+    soatVencimiento: '',
+    tecnomecanicaVencimiento: '',
+    licenciaVencimiento: '',
   });
   const [editUploadPhotos, setEditUploadPhotos] = useState<Partial<Record<KycDocType, string>>>({});
   const [editDeleteDocs, setEditDeleteDocs] = useState<KycDocType[]>([]);
@@ -635,6 +649,8 @@ export function AdminPanel({
     uid?: string;
     docType?: KycDocType | null;
     storagePath?: string | null;
+    vehicleType?: VehicleType | null;
+    plate?: string | null;
     label: string;
     src: string;
     reasonSource?: 'kyc' | 'users';
@@ -1007,6 +1023,10 @@ export function AdminPanel({
         ...prev,
         [app.uid]: full.storageFiles,
       }));
+      setVehiclesCache((prev) => ({
+        ...prev,
+        [app.uid]: full.vehicles || [],
+      }));
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'No se pudieron descargar las fotografías desde kyc-documentos.'
@@ -1021,6 +1041,8 @@ export function AdminPanel({
     uid: string;
     docType?: KycDocType | null;
     storagePath?: string | null;
+    vehicleType?: VehicleType | null;
+    plate?: string | null;
     label: string;
     reasonSource: 'kyc' | 'users';
     userName: string;
@@ -1038,6 +1060,8 @@ export function AdminPanel({
         uid: target.uid,
         docType: target.docType || null,
         storagePath: target.storagePath || null,
+        vehicleType: target.vehicleType || null,
+        plate: target.plate || null,
         reason,
       });
       setPhotoCache((prev) => ({
@@ -1048,6 +1072,12 @@ export function AdminPanel({
         ...prev,
         [target.uid]: res.storageFiles,
       }));
+      if (Array.isArray(res.vehicles)) {
+        setVehiclesCache((prev) => ({
+          ...prev,
+          [target.uid]: res.vehicles!,
+        }));
+      }
       setApplications((prev) =>
         prev.map((item) => (item.uid === target.uid ? res.application : item))
       );
@@ -1083,6 +1113,8 @@ export function AdminPanel({
     uid: string;
     docType?: KycDocType | null;
     storagePath?: string | null;
+    vehicleType?: VehicleType | null;
+    plate?: string | null;
     label: string;
     userName: string;
   }) => {
@@ -1094,6 +1126,8 @@ export function AdminPanel({
         uid: target.uid,
         docType: target.docType || null,
         storagePath: target.storagePath || null,
+        vehicleType: target.vehicleType || null,
+        plate: target.plate || null,
       });
       setPhotoCache((prev) => ({
         ...prev,
@@ -1103,6 +1137,12 @@ export function AdminPanel({
         ...prev,
         [target.uid]: res.storageFiles,
       }));
+      if (Array.isArray(res.vehicles)) {
+        setVehiclesCache((prev) => ({
+          ...prev,
+          [target.uid]: res.vehicles!,
+        }));
+      }
       setApplications((prev) =>
         prev.map((item) => (item.uid === target.uid ? res.application : item))
       );
@@ -1127,6 +1167,74 @@ export function AdminPanel({
     }
   };
 
+  const handleSaveVehicleDossier = async (
+    uid: string,
+    originalPlate: string,
+    payload: {
+      plate: string;
+      vehicleType: VehicleType;
+      motoBrand: string;
+      motoModel: string;
+      motoColor: string;
+      soatVencimiento: string | null;
+      tecnomecanicaVencimiento: string | null;
+      licenciaVencimiento: string | null;
+    }
+  ) => {
+    setErrorMsg(null);
+    setActionSuccess(null);
+    const res = await adminUpdateVehicleDossierApi(uid, {
+      originalPlate,
+      ...payload,
+    });
+    setPhotoCache((prev) => ({ ...prev, [uid]: res.photos }));
+    setStorageFilesCache((prev) => ({ ...prev, [uid]: res.storageFiles }));
+    if (Array.isArray(res.vehicles)) {
+      setVehiclesCache((prev) => ({ ...prev, [uid]: res.vehicles! }));
+    }
+    setApplications((prev) =>
+      prev.map((item) => (item.uid === uid ? res.application : item))
+    );
+    setDirectUsers((prev) =>
+      prev.map((item) => (item.uid === uid ? res.application : item))
+    );
+    setActionSuccess(
+      `Expediente del vehículo ${payload.plate || originalPlate} actualizado en Supabase.`
+    );
+    await Promise.all([loadApplications(), loadDirectUsers()]);
+  };
+
+  const handleUploadVehicleDocPhoto = async (
+    uid: string,
+    vehicle: VehicleDossierRecord,
+    docType: KycDocType,
+    dataUrl: string
+  ) => {
+    setErrorMsg(null);
+    setActionSuccess(null);
+    const res = await adminUpdateVehicleDossierApi(uid, {
+      originalPlate: vehicle.plate,
+      plate: vehicle.plate,
+      vehicleType: vehicle.vehicleType,
+      photos: { [docType]: dataUrl },
+    });
+    setPhotoCache((prev) => ({ ...prev, [uid]: res.photos }));
+    setStorageFilesCache((prev) => ({ ...prev, [uid]: res.storageFiles }));
+    if (Array.isArray(res.vehicles)) {
+      setVehiclesCache((prev) => ({ ...prev, [uid]: res.vehicles! }));
+    }
+    setApplications((prev) =>
+      prev.map((item) => (item.uid === uid ? res.application : item))
+    );
+    setDirectUsers((prev) =>
+      prev.map((item) => (item.uid === uid ? res.application : item))
+    );
+    setActionSuccess(
+      `Documento "${KYC_DOC_LABELS[docType]}" guardado en la carpeta del vehículo ${vehicle.plate}.`
+    );
+    await Promise.all([loadApplications(), loadDirectUsers()]);
+  };
+
   const handleOpenEditModal = async (targetUser: KycApplicationRecord) => {
     setEditingUser(targetUser);
     setEditForm({
@@ -1140,6 +1248,15 @@ export function AdminPanel({
       motoBrand: targetUser.moto_brand || '',
       motoModel: targetUser.moto_model || '',
       motoColor: targetUser.moto_color || '',
+      soatVencimiento: targetUser.soat_vencimiento
+        ? targetUser.soat_vencimiento.slice(0, 10)
+        : '',
+      tecnomecanicaVencimiento: targetUser.tecnomecanica_vencimiento
+        ? targetUser.tecnomecanica_vencimiento.slice(0, 10)
+        : '',
+      licenciaVencimiento: targetUser.licencia_vencimiento
+        ? targetUser.licencia_vencimiento.slice(0, 10)
+        : '',
     });
     setEditUploadPhotos({});
     setEditDeleteDocs([]);
@@ -1156,6 +1273,10 @@ export function AdminPanel({
         setStorageFilesCache((prev) => ({
           ...prev,
           [targetUser.uid]: full.storageFiles,
+        }));
+        setVehiclesCache((prev) => ({
+          ...prev,
+          [targetUser.uid]: full.vehicles || [],
         }));
       } catch (err) {
         setEditModalError(
@@ -1207,6 +1328,9 @@ export function AdminPanel({
         motoBrand: editForm.motoBrand.trim(),
         motoModel: editForm.motoModel.trim(),
         motoColor: editForm.motoColor.trim(),
+        soatVencimiento: editForm.soatVencimiento || null,
+        tecnomecanicaVencimiento: editForm.tecnomecanicaVencimiento || null,
+        licenciaVencimiento: editForm.licenciaVencimiento || null,
         photos: editUploadPhotos,
         deleteDocTypes: editDeleteDocs,
       });
@@ -1219,6 +1343,12 @@ export function AdminPanel({
         ...prev,
         [editingUser.uid]: res.storageFiles,
       }));
+      if (Array.isArray(res.vehicles)) {
+        setVehiclesCache((prev) => ({
+          ...prev,
+          [editingUser.uid]: res.vehicles!,
+        }));
+      }
       setApplications((prev) =>
         prev.map((item) => (item.uid === editingUser.uid ? res.application : item))
       );
@@ -2576,8 +2706,14 @@ export function AdminPanel({
             const photosMap = photoCache[app.uid] || {};
             const extraStorageFiles = storageFilesCache[app.uid] || [];
             const isDriver = app.role === 'driver' || app.role === 'both';
+            const userVehicles = isDriver ? vehiclesCache[app.uid] ?? app.vehicles ?? [] : [];
             const expectedOrder = isDriver ? DRIVER_KYC_DOC_ORDER : PASSENGER_KYC_DOC_ORDER;
-            const allKnownDocOrder: readonly KycDocType[] = [...DRIVER_KYC_DOC_ORDER, 'cedula_back', 'plate_photo'];
+            const allKnownDocOrder: readonly KycDocType[] = [
+              ...DRIVER_KYC_DOC_ORDER,
+              'cedula_back',
+              'plate_photo',
+              'vehicle_photo',
+            ];
             const loadedKeys: KycDocType[] = allKnownDocOrder.filter((k) => Boolean(photosMap[k]));
             const hasLoadedCache = Boolean(photoCache[app.uid]);
             const deliveredDocs = hasLoadedCache
@@ -2586,9 +2722,6 @@ export function AdminPanel({
             const missingDocs = hasLoadedCache
               ? expectedOrder.filter((d) => !deliveredDocs.includes(d))
               : app.missingDocTypes || expectedOrder.filter((d) => !deliveredDocs.includes(d));
-            const unmappedStorageFiles = extraStorageFiles.filter(
-              (sf) => !sf.docType || !loadedKeys.includes(sf.docType)
-            );
             const hasPhotoUnderReview = Boolean(
               app.actualizado_para_revision ||
                 (app.pending_review_docs && app.pending_review_docs.length > 0) ||
@@ -2724,25 +2857,72 @@ export function AdminPanel({
                       </div>
                     </div>
 
-                    {isDriver && app.plate && (
-                      <div className="pt-1 flex flex-wrap items-center gap-3 text-xs">
-                        <span className="font-mono-tabular font-bold px-2.5 py-1 rounded-lg bg-[#FACC15] text-[#111827] border border-[#111827]">
-                          {app.plate}
-                        </span>
-                        <span className="text-slate-700 font-medium">
-                          {app.moto_brand} {app.moto_model} · Color {app.moto_color}
-                        </span>
-                        {(() => {
-                          const lic = evaluateLicenseExpiration(app.licencia_vencimiento);
-                          return (
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold ${lic.badgeClass}`}
-                            >
-                              Pase: {lic.label}
-                            </span>
+                    {isDriver && userVehicles.length > 0 ? (
+                      <div className="pt-1 space-y-1.5">
+                        {userVehicles.map((veh) => {
+                          const soatSt = evaluateDocumentExpiration(veh.soatVencimiento, 'SOAT');
+                          const tecSt = evaluateDocumentExpiration(
+                            veh.tecnomecanicaVencimiento,
+                            'Tecnomecánica'
                           );
-                        })()}
+                          const licSt = evaluateLicenseExpiration(veh.licenciaVencimiento);
+                          return (
+                            <div
+                              key={`${veh.vehicleType}-${veh.plate}`}
+                              className="flex flex-wrap items-center gap-2 text-xs"
+                            >
+                              <span className="font-mono-tabular font-bold px-2.5 py-0.5 rounded-lg bg-[#FACC15] text-[#111827] border border-[#111827]">
+                                {veh.vehicleType.toUpperCase()} · {veh.plate}
+                              </span>
+                              <span className="text-slate-700 font-medium">
+                                {veh.motoBrand} {veh.motoModel} · Color {veh.motoColor}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${soatSt.badgeClass}`}>
+                                {soatSt.label}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${tecSt.badgeClass}`}>
+                                {tecSt.label}
+                              </span>
+                              <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${licSt.badgeClass}`}>
+                                Pase: {licSt.shortLabel}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
+                    ) : (
+                      isDriver &&
+                      app.plate && (
+                        <div className="pt-1 flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono-tabular font-bold px-2.5 py-1 rounded-lg bg-[#FACC15] text-[#111827] border border-[#111827]">
+                            {app.plate}
+                          </span>
+                          <span className="text-slate-700 font-medium">
+                            {app.moto_brand} {app.moto_model} · Color {app.moto_color}
+                          </span>
+                          {(() => {
+                            const soatSt = evaluateDocumentExpiration(app.soat_vencimiento, 'SOAT');
+                            const tecSt = evaluateDocumentExpiration(
+                              app.tecnomecanica_vencimiento,
+                              'Tecnomecánica'
+                            );
+                            const lic = evaluateLicenseExpiration(app.licencia_vencimiento);
+                            return (
+                              <>
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${soatSt.badgeClass}`}>
+                                  {soatSt.label}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${tecSt.badgeClass}`}>
+                                  {tecSt.label}
+                                </span>
+                                <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${lic.badgeClass}`}>
+                                  Pase: {lic.label}
+                                </span>
+                              </>
+                            );
+                          })()}
+                        </div>
+                      )
                     )}
 
                     {/* Delivered vs Missing Documents Summary */}
@@ -2839,329 +3019,40 @@ export function AdminPanel({
                   </div>
                 </div>
 
-                {/* Live camera photos inspector */}
+                {/* Live camera photos & per-vehicle dossier inspector */}
                 {isExpanded && (
                   <div className="pt-4 border-t border-slate-200 space-y-4">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
                       <h3 className="text-sm font-bold text-[#121619]">
-                        Evidencia fotográfica y documentos pendientes
+                        {isDriver
+                          ? 'Expediente de identidad y vehículos (Moto / Carro / Taxi)'
+                          : 'Evidencia fotográfica de identidad'}
                       </h3>
                       <span className="text-xs text-slate-500">
                         Toca cualquier imagen entregada para ampliarla
                       </span>
                     </div>
 
-                    {loadingPhotosUid === app.uid ? (
-                      <div className="py-6 text-center text-xs text-slate-500">
-                        Cargando fotografías privadas desde bucket kyc-documentos...
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                        {loadedKeys.map((docType) => {
-                          const src = photosMap[docType]!;
-                          const label = KYC_DOC_LABELS[docType] || docType;
-                          const matchedStoragePath =
-                            extraStorageFiles.find((sf) => sf.docType === docType)?.path || null;
-                          const cardKey = `kyc:${app.uid}:${docType}`;
-                          const isConfirming = confirmDeletePhoto?.key === cardKey;
-                          const isDeleting = deletingPhotoKey === cardKey;
-                          const isApproving = approvingPhotoKey === cardKey;
-                          const isUnderReview = Boolean(app.pending_review_docs?.includes(docType));
-                          return (
-                            <div
-                              key={docType}
-                              className={`rounded-xl border overflow-hidden flex flex-col ${
-                                isUnderReview
-                                  ? 'border-orange-300 bg-orange-50/40 shadow-sm ring-1 ring-orange-200'
-                                  : 'border-emerald-200 bg-[#F8F9FB]'
-                              }`}
-                            >
-                              <div
-                                className={`px-3 py-2 border-b text-[11px] font-semibold truncate flex items-center justify-between gap-1.5 ${
-                                  isUnderReview
-                                    ? 'border-orange-300 bg-orange-100 text-orange-950'
-                                    : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                                }`}
-                              >
-                                <div className="flex items-center gap-1.5 truncate">
-                                  {isUnderReview ? (
-                                    <Clock className="w-3.5 h-3.5 text-orange-700 shrink-0" />
-                                  ) : (
-                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                  )}
-                                  <span className="truncate">{label}</span>
-                                </div>
-                                {isUnderReview && (
-                                  <span className="text-[10px] uppercase font-bold text-orange-900 bg-orange-200/80 px-1.5 py-0.5 rounded border border-orange-300 shrink-0">
-                                    Revisar
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setLightbox({
-                                    uid: app.uid,
-                                    docType,
-                                    storagePath: matchedStoragePath,
-                                    label,
-                                    src,
-                                    reasonSource: 'kyc',
-                                    userName: app.full_name,
-                                    canManage: canEditTargetData(app),
-                                  })
-                                }
-                                className="relative group h-44 bg-black cursor-pointer overflow-hidden"
-                              >
-                                <img
-                                  src={src}
-                                  alt={label}
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                />
-                                <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-black/70 text-white text-[11px] font-medium inline-flex items-center gap-1">
-                                  <Eye className="w-3 h-3" />
-                                  Ampliar
-                                </span>
-                              </button>
-                              {docType === 'driver_license' && (() => {
-                                const lic = evaluateLicenseExpiration(app.licencia_vencimiento);
-                                return (
-                                  <div className={`px-2.5 py-1.5 border-t text-[10px] font-bold leading-tight ${lic.badgeClass}`}>
-                                    Pase: {lic.label}
-                                  </div>
-                                );
-                              })()}
-                              <div className="p-2 border-t border-slate-200 bg-white">
-                                {!canEditTargetData(app) ? (
-                                  <div className="py-1.5 text-center text-[11px] font-semibold text-slate-500">
-                                    Solo lectura (cuenta protegida)
-                                  </div>
-                                ) : isConfirming ? (
-                                  <div className="space-y-1.5">
-                                    <p className="text-[11px] font-semibold text-red-800 leading-tight">
-                                      ¿Negar y eliminar foto para re-subida en vivo?
-                                    </p>
-                                    <div className="flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        disabled={isDeleting}
-                                        onClick={() => setConfirmDeletePhoto(null)}
-                                        className="flex-1 min-h-[32px] px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                      >
-                                        Cancelar
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isDeleting}
-                                        onClick={() =>
-                                          void handleDeleteUserPhoto({
-                                            key: cardKey,
-                                            uid: app.uid,
-                                            docType,
-                                            storagePath: matchedStoragePath,
-                                            label,
-                                            reasonSource: 'kyc',
-                                            userName: app.full_name,
-                                          })
-                                        }
-                                        className="flex-1 min-h-[32px] px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                                      >
-                                        {isDeleting ? 'Borrando...' : 'Sí, negar foto'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div className="space-y-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={isApproving || isDeleting || deletingPhotoKey !== null}
-                                      onClick={() =>
-                                        void handleApproveUserPhoto({
-                                          key: cardKey,
-                                          uid: app.uid,
-                                          docType,
-                                          label,
-                                          userName: app.full_name,
-                                        })
-                                      }
-                                      className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-lg text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                                        isUnderReview
-                                          ? 'bg-emerald-600 hover:bg-emerald-700 shadow-sm'
-                                          : 'bg-emerald-600 hover:bg-emerald-700'
-                                      }`}
-                                    >
-                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                      {isApproving ? 'Aprobando...' : 'Aprobar nueva foto'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={isApproving || isDeleting || deletingPhotoKey !== null}
-                                      onClick={() =>
-                                        setConfirmDeletePhoto({
-                                          key: cardKey,
-                                          uid: app.uid,
-                                          docType,
-                                          storagePath: matchedStoragePath,
-                                          label,
-                                          reasonSource: 'kyc',
-                                          userName: app.full_name,
-                                        })
-                                      }
-                                      className="w-full min-h-[32px] px-2 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                    >
-                                      <XCircle className="w-3.5 h-3.5 shrink-0" />
-                                      Negar / Rechazar foto
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-
-                        {unmappedStorageFiles.map((sf) => {
-                          const cardKey = `kyc:${app.uid}:${sf.path}`;
-                          const isConfirming = confirmDeletePhoto?.key === cardKey;
-                          const isDeleting = deletingPhotoKey === cardKey;
-                          const isApproving = approvingPhotoKey === cardKey;
-                          return (
-                            <div
-                              key={sf.path}
-                              className="rounded-xl border border-emerald-200 bg-[#F8F9FB] overflow-hidden flex flex-col"
-                            >
-                              <div className="px-3 py-2 border-b border-emerald-200 bg-emerald-50/70 text-[11px] font-semibold text-emerald-900 truncate flex items-center gap-1.5">
-                                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                <span className="truncate">{sf.label}</span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setLightbox({
-                                    uid: app.uid,
-                                    docType: sf.docType,
-                                    storagePath: sf.path,
-                                    label: sf.label,
-                                    src: sf.signedUrl,
-                                    reasonSource: 'kyc',
-                                    userName: app.full_name,
-                                    canManage: canEditTargetData(app),
-                                  })
-                                }
-                                className="relative group h-44 bg-black cursor-pointer overflow-hidden"
-                              >
-                                <img
-                                  src={sf.signedUrl}
-                                  alt={sf.label}
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                />
-                                <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-black/70 text-white text-[11px] font-medium inline-flex items-center gap-1">
-                                  <Eye className="w-3 h-3" />
-                                  Ampliar
-                                </span>
-                              </button>
-                              <div className="p-2 border-t border-slate-200 bg-white">
-                                {!canEditTargetData(app) ? (
-                                  <div className="py-1.5 text-center text-[11px] font-semibold text-slate-500">
-                                    Solo lectura (cuenta protegida)
-                                  </div>
-                                ) : isConfirming ? (
-                                  <div className="space-y-1.5">
-                                    <p className="text-[11px] font-semibold text-red-800 leading-tight">
-                                      ¿Negar y eliminar foto para re-subida en vivo?
-                                    </p>
-                                    <div className="flex items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        disabled={isDeleting}
-                                        onClick={() => setConfirmDeletePhoto(null)}
-                                        className="flex-1 min-h-[32px] px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                      >
-                                        Cancelar
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={isDeleting}
-                                        onClick={() =>
-                                          void handleDeleteUserPhoto({
-                                            key: cardKey,
-                                            uid: app.uid,
-                                            docType: sf.docType,
-                                            storagePath: sf.path,
-                                            label: sf.label,
-                                            reasonSource: 'kyc',
-                                            userName: app.full_name,
-                                          })
-                                        }
-                                        className="flex-1 min-h-[32px] px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                                      >
-                                        {isDeleting ? 'Borrando...' : 'Sí, negar foto'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                ) : (
-                                  <div className="space-y-1.5">
-                                    {sf.docType && (
-                                      <button
-                                        type="button"
-                                        disabled={isApproving || isDeleting || deletingPhotoKey !== null}
-                                        onClick={() =>
-                                          void handleApproveUserPhoto({
-                                            key: cardKey,
-                                            uid: app.uid,
-                                            docType: sf.docType,
-                                            storagePath: sf.path,
-                                            label: sf.label,
-                                            userName: app.full_name,
-                                          })
-                                        }
-                                        className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                      >
-                                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                        {isApproving ? 'Aprobando...' : 'Aprobar nueva foto'}
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      disabled={isApproving || isDeleting || deletingPhotoKey !== null}
-                                      onClick={() =>
-                                        setConfirmDeletePhoto({
-                                          key: cardKey,
-                                          uid: app.uid,
-                                          docType: sf.docType,
-                                          storagePath: sf.path,
-                                          label: sf.label,
-                                          reasonSource: 'kyc',
-                                          userName: app.full_name,
-                                        })
-                                      }
-                                      className="w-full min-h-[32px] px-2 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                    >
-                                      <XCircle className="w-3.5 h-3.5 shrink-0" />
-                                      Negar / Rechazar foto
-                                    </button>
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-
-                        {missingDocs.map((docType) => (
-                          <div
-                            key={docType}
-                            className="rounded-xl border border-dashed border-orange-300 bg-orange-50/70 overflow-hidden flex flex-col justify-center items-center text-center p-4 min-h-[208px] space-y-2"
-                          >
-                            <Clock className="w-6 h-6 text-orange-600" />
-                            <div className="text-xs font-bold text-orange-900">
-                              Falta: {KYC_DOC_LABELS[docType]}
-                            </div>
-                            <p className="text-[11px] text-orange-800">
-                              El usuario aún no sube este documento. Puedes aprobarlo o dejarlo pendiente por documentos.
-                            </p>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    <AdminVehicleDossiersSection
+                      app={app}
+                      vehicles={userVehicles}
+                      photosMap={photosMap}
+                      extraStorageFiles={extraStorageFiles}
+                      loadingPhotos={loadingPhotosUid === app.uid}
+                      canManage={canEditTargetData(app)}
+                      reasonSource="kyc"
+                      approvingPhotoKey={approvingPhotoKey}
+                      deletingPhotoKey={deletingPhotoKey}
+                      confirmDeletePhotoKey={confirmDeletePhoto?.key || null}
+                      compressImageFile={compressAdminImageFile}
+                      onSaveVehicleDossier={handleSaveVehicleDossier}
+                      onUploadVehicleDocPhoto={handleUploadVehicleDocPhoto}
+                      onApprovePhoto={handleApproveUserPhoto}
+                      onRequestDeletePhoto={setConfirmDeletePhoto}
+                      onCancelDeletePhoto={() => setConfirmDeletePhoto(null)}
+                      onConfirmDeletePhoto={handleDeleteUserPhoto}
+                      onOpenLightbox={setLightbox}
+                    />
                   </div>
                 )}
 
@@ -3600,8 +3491,14 @@ export function AdminPanel({
                   const photosMap = photoCache[u.uid] || {};
                   const extraStorageFiles = storageFilesCache[u.uid] || [];
                   const isDriver = u.role === 'driver' || u.role === 'both';
+                  const userVehicles = isDriver ? vehiclesCache[u.uid] ?? u.vehicles ?? [] : [];
                   const expectedOrder = isDriver ? DRIVER_KYC_DOC_ORDER : PASSENGER_KYC_DOC_ORDER;
-                  const allKnownDocOrder: readonly KycDocType[] = [...DRIVER_KYC_DOC_ORDER, 'cedula_back', 'plate_photo'];
+                  const allKnownDocOrder: readonly KycDocType[] = [
+                    ...DRIVER_KYC_DOC_ORDER,
+                    'cedula_back',
+                    'plate_photo',
+                    'vehicle_photo',
+                  ];
                   const loadedKeys: KycDocType[] = allKnownDocOrder.filter((k) => Boolean(photosMap[k]));
                   const hasLoadedCache = Boolean(photoCache[u.uid]);
                   const deliveredDocs = hasLoadedCache
@@ -3610,9 +3507,6 @@ export function AdminPanel({
                   const missingDocs = hasLoadedCache
                     ? expectedOrder.filter((d) => !deliveredDocs.includes(d))
                     : u.missingDocTypes || expectedOrder.filter((d) => !deliveredDocs.includes(d));
-                  const unmappedStorageFiles = extraStorageFiles.filter(
-                    (sf) => !sf.docType || !loadedKeys.includes(sf.docType)
-                  );
                   const hasPhotoUnderReview = Boolean(
                     u.actualizado_para_revision ||
                       (u.pending_review_docs && u.pending_review_docs.length > 0) ||
@@ -3758,15 +3652,47 @@ export function AdminPanel({
                             </div>
                           </div>
 
-                          {isDriver && u.plate && (
-                            <div className="pt-0.5 flex flex-wrap items-center gap-3 text-xs">
-                              <span className="font-mono-tabular font-bold px-2.5 py-1 rounded-lg bg-[#FACC15] text-[#111827] border border-[#111827]">
-                                {u.plate}
-                              </span>
-                              <span className="text-slate-700 font-medium">
-                                {u.moto_brand} {u.moto_model} · Color {u.moto_color}
-                              </span>
+                          {isDriver && userVehicles.length > 0 ? (
+                            <div className="pt-0.5 space-y-1.5">
+                              {userVehicles.map((veh) => {
+                                const soatSt = evaluateDocumentExpiration(veh.soatVencimiento, 'SOAT');
+                                const tecSt = evaluateDocumentExpiration(
+                                  veh.tecnomecanicaVencimiento,
+                                  'Tecnomecánica'
+                                );
+                                return (
+                                  <div
+                                    key={`${veh.vehicleType}-${veh.plate}`}
+                                    className="flex flex-wrap items-center gap-2 text-xs"
+                                  >
+                                    <span className="font-mono-tabular font-bold px-2.5 py-0.5 rounded-lg bg-[#FACC15] text-[#111827] border border-[#111827]">
+                                      {veh.vehicleType.toUpperCase()} · {veh.plate}
+                                    </span>
+                                    <span className="text-slate-700 font-medium">
+                                      {veh.motoBrand} {veh.motoModel} · Color {veh.motoColor}
+                                    </span>
+                                    <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${soatSt.badgeClass}`}>
+                                      {soatSt.label}
+                                    </span>
+                                    <span className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${tecSt.badgeClass}`}>
+                                      {tecSt.label}
+                                    </span>
+                                  </div>
+                                );
+                              })}
                             </div>
+                          ) : (
+                            isDriver &&
+                            u.plate && (
+                              <div className="pt-0.5 flex flex-wrap items-center gap-2 text-xs">
+                                <span className="font-mono-tabular font-bold px-2.5 py-1 rounded-lg bg-[#FACC15] text-[#111827] border border-[#111827]">
+                                  {u.plate}
+                                </span>
+                                <span className="text-slate-700 font-medium">
+                                  {u.moto_brand} {u.moto_model} · Color {u.moto_color}
+                                </span>
+                              </div>
+                            )
                           )}
 
                           {/* Documents summary */}
@@ -3964,317 +3890,39 @@ export function AdminPanel({
                         </div>
                       </div>
 
-                      {/* Expanded KYC photos */}
+                      {/* Expanded KYC photos & per-vehicle dossiers */}
                       {isExpanded && (
                         <div className="pt-4 border-t border-slate-200 space-y-4">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between flex-wrap gap-2">
                             <h4 className="text-sm font-bold text-[#111827]">
-                              Documentos y fotografías en Supabase
+                              {isDriver
+                                ? 'Expediente de identidad y vehículos (Moto / Carro / Taxi)'
+                                : 'Documentos y fotografías de identidad en Supabase'}
                             </h4>
                             <span className="text-xs text-slate-500">
                               Toca cualquier imagen entregada para ampliarla
                             </span>
                           </div>
-                          {loadingPhotosUid === u.uid ? (
-                            <div className="py-6 text-center text-xs text-slate-500">
-                              Cargando fotografías privadas desde bucket kyc-documentos...
-                            </div>
-                          ) : (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                              {loadedKeys.map((docType) => {
-                                const src = photosMap[docType]!;
-                                const label = KYC_DOC_LABELS[docType] || docType;
-                                const matchedStoragePath =
-                                  extraStorageFiles.find((sf) => sf.docType === docType)?.path || null;
-                                const cardKey = `users:${u.uid}:${docType}`;
-                                const isConfirming = confirmDeletePhoto?.key === cardKey;
-                                const isDeleting = deletingPhotoKey === cardKey;
-                                const isApproving = approvingPhotoKey === cardKey;
-                                const isUnderReview = Boolean(u.pending_review_docs?.includes(docType));
-                                return (
-                                  <div
-                                    key={docType}
-                                    className={`rounded-xl border overflow-hidden flex flex-col ${
-                                      isUnderReview
-                                        ? 'border-orange-300 bg-orange-50/40 shadow-sm ring-1 ring-orange-200'
-                                        : 'border-emerald-200 bg-[#F8F9FB]'
-                                    }`}
-                                  >
-                                    <div
-                                      className={`px-3 py-2 border-b text-[11px] font-semibold truncate flex items-center justify-between gap-1.5 ${
-                                        isUnderReview
-                                          ? 'border-orange-300 bg-orange-100 text-orange-950'
-                                          : 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                                      }`}
-                                    >
-                                      <div className="flex items-center gap-1.5 truncate">
-                                        {isUnderReview ? (
-                                          <Clock className="w-3.5 h-3.5 text-orange-700 shrink-0" />
-                                        ) : (
-                                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                        )}
-                                        <span className="truncate">{label}</span>
-                                      </div>
-                                      {isUnderReview && (
-                                        <span className="text-[10px] uppercase font-bold text-orange-900 bg-orange-200/80 px-1.5 py-0.5 rounded border border-orange-300 shrink-0">
-                                          Revisar
-                                        </span>
-                                      )}
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setLightbox({
-                                          uid: u.uid,
-                                          docType,
-                                          storagePath: matchedStoragePath,
-                                          label,
-                                          src,
-                                          reasonSource: 'users',
-                                          userName: u.full_name,
-                                          canManage: canEditTargetData(u),
-                                        })
-                                      }
-                                      className="relative group h-44 bg-black cursor-pointer overflow-hidden"
-                                    >
-                                      <img
-                                        src={src}
-                                        alt={label}
-                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                      />
-                                      <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-black/70 text-white text-[11px] font-medium inline-flex items-center gap-1">
-                                        <Eye className="w-3 h-3" />
-                                        Ampliar
-                                      </span>
-                                    </button>
-                                    <div className="p-2 border-t border-slate-200 bg-white">
-                                      {!canEditTargetData(u) ? (
-                                        <div className="py-1.5 text-center text-[11px] font-semibold text-slate-500">
-                                          Solo lectura (cuenta protegida)
-                                        </div>
-                                      ) : isConfirming ? (
-                                        <div className="space-y-1.5">
-                                          <p className="text-[11px] font-semibold text-red-800 leading-tight">
-                                            ¿Negar y eliminar foto para re-subida en vivo?
-                                          </p>
-                                          <div className="flex items-center gap-1.5">
-                                            <button
-                                              type="button"
-                                              disabled={isDeleting}
-                                              onClick={() => setConfirmDeletePhoto(null)}
-                                              className="flex-1 min-h-[32px] px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                            >
-                                              Cancelar
-                                            </button>
-                                            <button
-                                              type="button"
-                                              disabled={isDeleting}
-                                              onClick={() =>
-                                                void handleDeleteUserPhoto({
-                                                  key: cardKey,
-                                                  uid: u.uid,
-                                                  docType,
-                                                  storagePath: matchedStoragePath,
-                                                  label,
-                                                  reasonSource: 'users',
-                                                  userName: u.full_name,
-                                                })
-                                              }
-                                              className="flex-1 min-h-[32px] px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                                            >
-                                              {isDeleting ? 'Borrando...' : 'Sí, negar foto'}
-                                            </button>
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <div className="space-y-1.5">
-                                          <button
-                                            type="button"
-                                            disabled={isApproving || isDeleting || deletingPhotoKey !== null}
-                                            onClick={() =>
-                                              void handleApproveUserPhoto({
-                                                key: cardKey,
-                                                uid: u.uid,
-                                                docType,
-                                                label,
-                                                userName: u.full_name,
-                                              })
-                                            }
-                                            className={`w-full min-h-[34px] px-2.5 py-1.5 rounded-lg text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                                              isUnderReview
-                                                ? 'bg-emerald-600 hover:bg-emerald-700 shadow-sm'
-                                                : 'bg-emerald-600 hover:bg-emerald-700'
-                                            }`}
-                                          >
-                                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                            {isApproving ? 'Aprobando...' : 'Aprobar nueva foto'}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            disabled={isApproving || isDeleting || deletingPhotoKey !== null}
-                                            onClick={() =>
-                                              setConfirmDeletePhoto({
-                                                key: cardKey,
-                                                uid: u.uid,
-                                                docType,
-                                                storagePath: matchedStoragePath,
-                                                label,
-                                                reasonSource: 'users',
-                                                userName: u.full_name,
-                                              })
-                                            }
-                                            className="w-full min-h-[32px] px-2 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                          >
-                                            <XCircle className="w-3.5 h-3.5 shrink-0" />
-                                            Negar / Rechazar foto
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-
-                              {unmappedStorageFiles.map((sf) => {
-                                const cardKey = `users:${u.uid}:${sf.path}`;
-                                const isConfirming = confirmDeletePhoto?.key === cardKey;
-                                const isDeleting = deletingPhotoKey === cardKey;
-                                const isApproving = approvingPhotoKey === cardKey;
-                                return (
-                                  <div
-                                    key={sf.path}
-                                    className="rounded-xl border border-emerald-200 bg-[#F8F9FB] overflow-hidden flex flex-col"
-                                  >
-                                    <div className="px-3 py-2 border-b border-emerald-200 bg-emerald-50/70 text-[11px] font-semibold text-emerald-900 truncate flex items-center gap-1.5">
-                                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                                      <span className="truncate">{sf.label}</span>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setLightbox({
-                                          uid: u.uid,
-                                          docType: sf.docType,
-                                          storagePath: sf.path,
-                                          label: sf.label,
-                                          src: sf.signedUrl,
-                                          reasonSource: 'users',
-                                          userName: u.full_name,
-                                          canManage: canEditTargetData(u),
-                                        })
-                                      }
-                                      className="relative group h-44 bg-black cursor-pointer overflow-hidden"
-                                    >
-                                      <img
-                                        src={sf.signedUrl}
-                                        alt={sf.label}
-                                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                                      />
-                                      <span className="absolute bottom-2 right-2 px-2 py-1 rounded-lg bg-black/70 text-white text-[11px] font-medium inline-flex items-center gap-1">
-                                        <Eye className="w-3 h-3" />
-                                        Ampliar
-                                      </span>
-                                    </button>
-                                    <div className="p-2 border-t border-slate-200 bg-white">
-                                      {!canEditTargetData(u) ? (
-                                        <div className="py-1.5 text-center text-[11px] font-semibold text-slate-500">
-                                          Solo lectura (cuenta protegida)
-                                        </div>
-                                      ) : isConfirming ? (
-                                        <div className="space-y-1.5">
-                                          <p className="text-[11px] font-semibold text-red-800 leading-tight">
-                                            ¿Negar y eliminar foto para re-subida en vivo?
-                                          </p>
-                                          <div className="flex items-center gap-1.5">
-                                            <button
-                                              type="button"
-                                              disabled={isDeleting}
-                                              onClick={() => setConfirmDeletePhoto(null)}
-                                              className="flex-1 min-h-[32px] px-2 py-1 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                                            >
-                                              Cancelar
-                                            </button>
-                                            <button
-                                              type="button"
-                                              disabled={isDeleting}
-                                              onClick={() =>
-                                                void handleDeleteUserPhoto({
-                                                  key: cardKey,
-                                                  uid: u.uid,
-                                                  docType: sf.docType,
-                                                  storagePath: sf.path,
-                                                  label: sf.label,
-                                                  reasonSource: 'users',
-                                                  userName: u.full_name,
-                                                })
-                                              }
-                                              className="flex-1 min-h-[32px] px-2 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                                            >
-                                              {isDeleting ? 'Borrando...' : 'Sí, negar foto'}
-                                            </button>
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <div className="space-y-1.5">
-                                          {sf.docType && (
-                                            <button
-                                              type="button"
-                                              disabled={isApproving || isDeleting || deletingPhotoKey !== null}
-                                              onClick={() =>
-                                                void handleApproveUserPhoto({
-                                                  key: cardKey,
-                                                  uid: u.uid,
-                                                  docType: sf.docType,
-                                                  storagePath: sf.path,
-                                                  label: sf.label,
-                                                  userName: u.full_name,
-                                                })
-                                              }
-                                              className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                            >
-                                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                                              {isApproving ? 'Aprobando...' : 'Aprobar nueva foto'}
-                                            </button>
-                                          )}
-                                          <button
-                                            type="button"
-                                            disabled={isApproving || isDeleting || deletingPhotoKey !== null}
-                                            onClick={() =>
-                                              setConfirmDeletePhoto({
-                                                key: cardKey,
-                                                uid: u.uid,
-                                                docType: sf.docType,
-                                                storagePath: sf.path,
-                                                label: sf.label,
-                                                reasonSource: 'users',
-                                                userName: u.full_name,
-                                              })
-                                            }
-                                            className="w-full min-h-[32px] px-2 py-1 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                          >
-                                            <XCircle className="w-3.5 h-3.5 shrink-0" />
-                                            Negar / Rechazar foto
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-
-                              {missingDocs.map((docType) => (
-                                <div
-                                  key={docType}
-                                  className="rounded-xl border border-dashed border-orange-300 bg-orange-50/70 overflow-hidden flex flex-col justify-center items-center text-center p-4 min-h-[208px] space-y-2"
-                                >
-                                  <Clock className="w-6 h-6 text-orange-600" />
-                                  <div className="text-xs font-bold text-orange-900">
-                                    Falta: {KYC_DOC_LABELS[docType]}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          )}
+                          <AdminVehicleDossiersSection
+                            app={u}
+                            vehicles={userVehicles}
+                            photosMap={photosMap}
+                            extraStorageFiles={extraStorageFiles}
+                            loadingPhotos={loadingPhotosUid === u.uid}
+                            canManage={canEditTargetData(u)}
+                            reasonSource="users"
+                            approvingPhotoKey={approvingPhotoKey}
+                            deletingPhotoKey={deletingPhotoKey}
+                            confirmDeletePhotoKey={confirmDeletePhoto?.key || null}
+                            compressImageFile={compressAdminImageFile}
+                            onSaveVehicleDossier={handleSaveVehicleDossier}
+                            onUploadVehicleDocPhoto={handleUploadVehicleDocPhoto}
+                            onApprovePhoto={handleApproveUserPhoto}
+                            onRequestDeletePhoto={setConfirmDeletePhoto}
+                            onCancelDeletePhoto={() => setConfirmDeletePhoto(null)}
+                            onConfirmDeletePhoto={handleDeleteUserPhoto}
+                            onOpenLightbox={setLightbox}
+                          />
                         </div>
                       )}
 
@@ -6076,6 +5724,8 @@ export function AdminPanel({
                               uid: lightbox.uid!,
                               docType: lightbox.docType || null,
                               storagePath: lightbox.storagePath || null,
+                              vehicleType: lightbox.vehicleType || null,
+                              plate: lightbox.plate || null,
                               label: lightbox.label,
                               reasonSource: lightbox.reasonSource || 'users',
                               userName: lightbox.userName || 'Usuario',
@@ -6098,6 +5748,8 @@ export function AdminPanel({
                                 uid: lightbox.uid!,
                                 docType: lightbox.docType || null,
                                 storagePath: lightbox.storagePath || null,
+                                vehicleType: lightbox.vehicleType || null,
+                                plate: lightbox.plate || null,
                                 label: lightbox.label,
                                 userName: lightbox.userName || 'Usuario',
                               })
@@ -6117,6 +5769,8 @@ export function AdminPanel({
                               uid: lightbox.uid!,
                               docType: lightbox.docType || null,
                               storagePath: lightbox.storagePath || null,
+                              vehicleType: lightbox.vehicleType || null,
+                              plate: lightbox.plate || null,
                               label: lightbox.label,
                               reasonSource: lightbox.reasonSource || 'users',
                               userName: lightbox.userName || 'Usuario',
@@ -6360,7 +6014,7 @@ export function AdminPanel({
                     </div>
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
-                        Color de moto
+                        Color de vehículo
                       </label>
                       <input
                         type="text"
@@ -6369,6 +6023,80 @@ export function AdminPanel({
                         onChange={(e) => setEditForm((p) => ({ ...p, motoColor: e.target.value }))}
                         placeholder="Ej. Negro"
                         className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-1">
+                    <div>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="text-xs font-semibold text-slate-700">
+                          Vencimiento SOAT
+                        </label>
+                        {(() => {
+                          const st = evaluateDocumentExpiration(editForm.soatVencimiento, 'SOAT');
+                          return (
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${st.badgeClass}`}>
+                              {st.state === 'expired' ? 'VENCIDO' : st.state === 'active' ? 'Vigente' : 'Sin fecha'}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <input
+                        type="date"
+                        value={editForm.soatVencimiento}
+                        onChange={(e) =>
+                          setEditForm((p) => ({ ...p, soatVencimiento: e.target.value }))
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 font-mono-tabular text-sm focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="text-xs font-semibold text-slate-700">
+                          Vencimiento Tecnomecánica
+                        </label>
+                        {(() => {
+                          const st = evaluateDocumentExpiration(
+                            editForm.tecnomecanicaVencimiento,
+                            'Tecnomecánica'
+                          );
+                          return (
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${st.badgeClass}`}>
+                              {st.state === 'expired' ? 'VENCIDO' : st.state === 'active' ? 'Vigente' : 'Sin fecha'}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <input
+                        type="date"
+                        value={editForm.tecnomecanicaVencimiento}
+                        onChange={(e) =>
+                          setEditForm((p) => ({ ...p, tecnomecanicaVencimiento: e.target.value }))
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 font-mono-tabular text-sm focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex items-center justify-between gap-1 mb-1">
+                        <label className="text-xs font-semibold text-slate-700">
+                          Vencimiento Licencia (Pase)
+                        </label>
+                        {(() => {
+                          const st = evaluateLicenseExpiration(editForm.licenciaVencimiento);
+                          return (
+                            <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${st.badgeClass}`}>
+                              {st.shortLabel}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <input
+                        type="date"
+                        value={editForm.licenciaVencimiento}
+                        onChange={(e) =>
+                          setEditForm((p) => ({ ...p, licenciaVencimiento: e.target.value }))
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 font-mono-tabular text-sm focus:outline-none focus:ring-2 focus:ring-[#111827]"
                       />
                     </div>
                   </div>

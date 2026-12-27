@@ -15,6 +15,7 @@ import type {
   SupportTicketStatus,
   MotoyaNotification,
   UserRole,
+  VehicleDossierRecord,
   VehicleType,
 } from '../types/motoya';
 import { type ViajeDto, mapViajeDto } from './supabaseService';
@@ -46,6 +47,7 @@ export interface KycApplicationRecord {
   emergency_contact_name: string;
   emergency_contact_phone: string;
   plate: string;
+  vehicle_type?: VehicleType;
   moto_brand: string;
   moto_model: string;
   moto_color: string;
@@ -71,6 +73,10 @@ export interface KycApplicationRecord {
   pending_review_docs?: KycDocType[];
   licencia_conduccion_url?: string | null;
   licencia_vencimiento?: string | null;
+  soat_vencimiento?: string | null;
+  tecnomecanica_vencimiento?: string | null;
+  foto_vehiculo_path?: string;
+  vehicles?: VehicleDossierRecord[];
   acepto_terminos?: boolean;
   fecha_aceptacion_terminos?: string | null;
 }
@@ -343,6 +349,8 @@ export async function syncKycApplication(payload: {
   ratePerMinute?: number;
   photos?: Partial<Record<KycDocType, string>>;
   licenseExpiry?: string;
+  soatVencimiento?: string;
+  tecnomecanicaVencimiento?: string;
   aceptoTerminos?: boolean;
   fechaAceptacionTerminos?: string;
 }): Promise<KycApplicationRecord> {
@@ -426,6 +434,7 @@ export async function fetchAdminDirectUsuarios(): Promise<AdminDirectUsuariosRes
 export interface AdminKycPhotosFullResponse {
   photos: Partial<Record<KycDocType, string>>;
   storageFiles: KycStorageFileEntry[];
+  vehicles: VehicleDossierRecord[];
 }
 
 export async function fetchAllKycPhotosFull(uid: string): Promise<AdminKycPhotosFullResponse> {
@@ -437,6 +446,7 @@ export async function fetchAllKycPhotosFull(uid: string): Promise<AdminKycPhotos
   const data = await parseJsonSafely<{
     photos?: Partial<Record<KycDocType, string>>;
     storageFiles?: KycStorageFileEntry[];
+    vehicles?: VehicleDossierRecord[];
     error?: string;
   }>(res);
   if (!res.ok || !data) {
@@ -445,6 +455,7 @@ export async function fetchAllKycPhotosFull(uid: string): Promise<AdminKycPhotos
   return {
     photos: data.photos || {},
     storageFiles: data.storageFiles || [],
+    vehicles: data.vehicles || [],
   };
 }
 
@@ -467,7 +478,13 @@ export interface ReplaceMyKycPhotoResponse {
 export async function replaceMyKycPhoto(
   docType: KycDocType,
   imageDataUrl: string,
-  licenseExpiry?: string
+  licenseExpiry?: string,
+  options?: {
+    vehicleType?: VehicleType | null;
+    plate?: string | null;
+    soatVencimiento?: string | null;
+    tecnomecanicaVencimiento?: string | null;
+  }
 ): Promise<ReplaceMyKycPhotoResponse> {
   const headers = await getAuthHeaders();
   const res = await fetch('/api/usuario/kyc-doc/reemplazar', {
@@ -477,6 +494,12 @@ export async function replaceMyKycPhoto(
       docType,
       imageDataUrl,
       ...(licenseExpiry ? { licenseExpiry } : {}),
+      ...(options?.vehicleType ? { vehicleType: options.vehicleType } : {}),
+      ...(options?.plate ? { plate: options.plate } : {}),
+      ...(options?.soatVencimiento ? { soatVencimiento: options.soatVencimiento } : {}),
+      ...(options?.tecnomecanicaVencimiento
+        ? { tecnomecanicaVencimiento: options.tecnomecanicaVencimiento }
+        : {}),
     }),
   });
   const data = await parseJsonSafely<ReplaceMyKycPhotoResponse & { error?: string }>(res);
@@ -528,6 +551,7 @@ export interface AdminApproveKycPhotoResponse {
   docType: KycDocType | null;
   photos: Partial<Record<KycDocType, string>>;
   storageFiles: KycStorageFileEntry[];
+  vehicles?: VehicleDossierRecord[];
   pendingReviewDocs: KycDocType[];
   application: KycApplicationRecord;
 }
@@ -536,6 +560,8 @@ export async function adminApproveUserKycPhoto(params: {
   uid: string;
   docType?: KycDocType | null;
   storagePath?: string | null;
+  vehicleType?: VehicleType | null;
+  plate?: string | null;
 }): Promise<AdminApproveKycPhotoResponse> {
   const headers = await getAuthHeaders();
   const res = await fetch(
@@ -546,6 +572,8 @@ export async function adminApproveUserKycPhoto(params: {
       body: JSON.stringify({
         docType: params.docType || null,
         storagePath: params.storagePath || null,
+        ...(params.vehicleType ? { vehicleType: params.vehicleType } : {}),
+        ...(params.plate ? { plate: params.plate } : {}),
       }),
     }
   );
@@ -560,6 +588,7 @@ export interface AdminDeleteKycPhotoResponse {
   docType: KycDocType | null;
   photos: Partial<Record<KycDocType, string>>;
   storageFiles: KycStorageFileEntry[];
+  vehicles?: VehicleDossierRecord[];
   pendingReviewDocs: KycDocType[];
   application: KycApplicationRecord;
 }
@@ -568,6 +597,8 @@ export async function adminDeleteUserKycPhoto(params: {
   uid: string;
   docType?: KycDocType | null;
   storagePath?: string | null;
+  vehicleType?: VehicleType | null;
+  plate?: string | null;
   reason?: string;
 }): Promise<AdminDeleteKycPhotoResponse> {
   const headers = await getAuthHeaders();
@@ -579,6 +610,8 @@ export async function adminDeleteUserKycPhoto(params: {
       body: JSON.stringify({
         docType: params.docType || null,
         storagePath: params.storagePath || null,
+        ...(params.vehicleType ? { vehicleType: params.vehicleType } : {}),
+        ...(params.plate ? { plate: params.plate } : {}),
         reason: params.reason || '',
       }),
     }
@@ -593,6 +626,7 @@ export async function adminDeleteUserKycPhoto(params: {
 export interface AdminUpdateUserAndPhotosResponse {
   photos: Partial<Record<KycDocType, string>>;
   storageFiles: KycStorageFileEntry[];
+  vehicles?: VehicleDossierRecord[];
   application: KycApplicationRecord;
 }
 
@@ -609,6 +643,9 @@ export async function adminUpdateUserAndPhotos(
     motoBrand?: string;
     motoModel?: string;
     motoColor?: string;
+    soatVencimiento?: string | null;
+    tecnomecanicaVencimiento?: string | null;
+    licenciaVencimiento?: string | null;
     photos?: Partial<Record<KycDocType, string>>;
     deleteDocTypes?: KycDocType[];
   }
@@ -622,6 +659,35 @@ export async function adminUpdateUserAndPhotos(
   const data = await parseJsonSafely<AdminUpdateUserAndPhotosResponse & { error?: string }>(res);
   if (!res.ok || !data) {
     throw new Error(data?.error || 'No se pudieron guardar los datos y documentos del usuario.');
+  }
+  return data;
+}
+
+export async function adminUpdateVehicleDossierApi(
+  uid: string,
+  payload: {
+    originalPlate: string;
+    plate?: string;
+    vehicleType?: VehicleType;
+    motoBrand?: string;
+    motoModel?: string;
+    motoColor?: string;
+    soatVencimiento?: string | null;
+    tecnomecanicaVencimiento?: string | null;
+    licenciaVencimiento?: string | null;
+    photos?: Partial<Record<KycDocType, string>>;
+    deleteDocTypes?: KycDocType[];
+  }
+): Promise<AdminUpdateUserAndPhotosResponse> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/admin/usuarios/${encodeURIComponent(uid)}/vehiculo/editar`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonSafely<AdminUpdateUserAndPhotosResponse & { error?: string }>(res);
+  if (!res.ok || !data) {
+    throw new Error(data?.error || 'No se pudo actualizar el expediente del vehículo en Supabase.');
   }
   return data;
 }

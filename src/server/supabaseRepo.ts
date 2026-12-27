@@ -49,6 +49,7 @@ import {
   type UserReputationSummary,
   type UserRole,
   VEHICLE_TYPE_META,
+  type VehicleDossierRecord,
   type VehicleType,
 } from '../types/motoya.ts';
 import { getSupabaseAdmin, KYC_BUCKET_NAME } from './supabaseAdmin.ts';
@@ -79,6 +80,7 @@ export const ALL_KYC_DOC_TYPES: readonly KycDocType[] = [
   'property_card',
   'selfie_with_id',
   'plate_photo',
+  'vehicle_photo',
 ];
 
 export const DRIVER_REQUIRED_DOCS: readonly KycDocType[] = [
@@ -98,6 +100,7 @@ const DOC_PATH_COLUMN: Partial<Record<KycDocType, keyof VehiculoRow>> = {
   property_card: 'tarjeta_propiedad_path',
   selfie_with_id: 'selfie_con_cedula_path',
   plate_photo: 'plate_photo_path',
+  vehicle_photo: 'foto_vehiculo_path',
 };
 
 const DOC_LABELS_ES: Record<KycDocType, string> = {
@@ -109,6 +112,7 @@ const DOC_LABELS_ES: Record<KycDocType, string> = {
   property_card: 'Tarjeta de Propiedad',
   selfie_with_id: 'Selfie con cédula',
   plate_photo: 'Foto de placa en vivo',
+  vehicle_photo: 'Foto del vehículo / moto',
 };
 
 // Explicit lightweight column projections per table/view (avoids select('*') overfetch)
@@ -276,9 +280,12 @@ export interface VehiculoRow {
   licencia_conduccion_url?: string | null;
   licencia_vencimiento?: string | null;
   soat_path: string;
+  soat_vencimiento?: string | null;
+  tecnomecanica_vencimiento?: string | null;
   tarjeta_propiedad_path: string;
   selfie_con_cedula_path: string;
   plate_photo_path?: string;
+  foto_vehiculo_path?: string;
   documentos_subidos?: KycDocType[];
   documentos_pendientes?: KycDocType[];
   created_at: string;
@@ -461,7 +468,18 @@ const STORAGE_BASENAME_TO_DOC: Record<string, KycDocType> = {
   plate_photo: 'plate_photo',
   placa: 'plate_photo',
   plate: 'plate_photo',
+  vehicle_photo: 'vehicle_photo',
+  foto_vehiculo: 'vehicle_photo',
+  foto_moto: 'vehicle_photo',
+  vehiculo: 'vehicle_photo',
 };
+
+const VEHICLE_SPECIFIC_DOC_TYPES: readonly KycDocType[] = [
+  'plate_photo',
+  'property_card',
+  'soat',
+  'vehicle_photo',
+];
 
 function resolveDocTypeFromFileName(fileName: string): KycDocType | null {
   const base = fileName.replace(/\.[^.]+$/, '').trim().toLowerCase();
@@ -469,6 +487,18 @@ function resolveDocTypeFromFileName(fileName: string): KycDocType | null {
     return base as KycDocType;
   }
   return STORAGE_BASENAME_TO_DOC[base] || null;
+}
+
+function getPathVehicleFolder(objectPath: string | null | undefined, uid: string): VehicleType | null {
+  if (!objectPath || !objectPath.startsWith(`${uid}/`)) return null;
+  const rel = objectPath.slice(uid.length + 1);
+  const parts = rel.split('/');
+  if (parts.length < 2) return null;
+  const folder = parts[0].trim().toLowerCase();
+  if (folder === 'moto' || folder === 'carro' || folder === 'taxi') {
+    return folder;
+  }
+  return null;
 }
 
 export async function uploadKycPhotosToBucket(
@@ -481,24 +511,28 @@ export async function uploadKycPhotosToBucket(
   }
   const sb = getSupabaseAdmin();
   const uploadedPaths: Partial<Record<KycDocType, string>> = {};
-  const cleanVehType = (vehicleType || 'moto').trim().toLowerCase();
-  const vehicleSpecificDocs: readonly KycDocType[] = ['plate_photo', 'property_card', 'soat'];
+  const rawType = String(vehicleType || 'moto').trim().toLowerCase();
+  const cleanVehType: VehicleType =
+    rawType === 'carro' || rawType === 'taxi' || rawType === 'moto' ? rawType : 'moto';
 
-  // Inspect existing files in root and subfolder so replacing a doc cleans up older files
+  // Inspect existing files in root and THIS vehicle's subfolder so replacing a doc cleans up older extensions without touching other vehicles
   const [rootListRes, subListRes] = await Promise.all([
     sb.storage.from(KYC_BUCKET_NAME).list(uid, { limit: 100 }),
     sb.storage.from(KYC_BUCKET_NAME).list(`${uid}/${cleanVehType}`, { limit: 50 }).catch(() => ({ data: [] })),
   ]);
   const existingFiles = [
     ...((rootListRes.data || []) as Array<{ name?: string }>).map((f) => ({ ...f, folder: '' })),
-    ...(((subListRes as any).data || []) as Array<{ name?: string }>).map((f) => ({ ...f, folder: cleanVehType })),
+    ...(((subListRes as { data?: Array<{ name?: string }> }).data || []) as Array<{ name?: string }>).map((f) => ({
+      ...f,
+      folder: cleanVehType,
+    })),
   ];
 
   for (const docType of ALL_KYC_DOC_TYPES) {
     const raw = photos[docType];
     if (!isValidLiveImageDataUrl(raw)) continue;
     const { buffer, mimeType, ext } = parseImageDataUrl(raw);
-    const isVehDoc = vehicleSpecificDocs.includes(docType);
+    const isVehDoc = VEHICLE_SPECIFIC_DOC_TYPES.includes(docType);
     const objectPath = isVehDoc ? `${uid}/${cleanVehType}/${docType}.${ext}` : `${uid}/${docType}.${ext}`;
 
     const stalePaths = existingFiles
@@ -507,6 +541,8 @@ export async function uploadKycPhotosToBucket(
         if (!item.name) return false;
         const resolved = resolveDocTypeFromFileName(item.name);
         if (resolved !== docType) return false;
+        // For vehicle-specific docs, only delete stale extensions inside this exact vehicle category folder
+        if (isVehDoc && item.folder !== cleanVehType) return false;
         const fullExistingPath = item.folder ? `${uid}/${item.folder}/${item.name}` : `${uid}/${item.name}`;
         return fullExistingPath !== objectPath;
       })
@@ -533,6 +569,7 @@ export async function uploadKycPhotosToBucket(
 export async function listUserKycSignedUrlsFull(uid: string): Promise<{
   photos: Partial<Record<KycDocType, string>>;
   storageFiles: KycStorageFileEntry[];
+  vehicles: VehicleDossierRecord[];
 }> {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
     throw new Error('UID inválido.');
@@ -540,24 +577,47 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
   const sb = getSupabaseAdmin();
 
   // Strict isolation: check user role first. Passengers never have vehicles in vehiculos_documentos.
-  const userRes = await sb.from('usuarios').select('role, ' + KYC_USER_PATH_COLS).eq('uid', uid).maybeSingle();
+  let userRes = await sb.from('usuarios').select('role, active_plate, ' + KYC_USER_PATH_COLS).eq('uid', uid).maybeSingle();
+  if (userRes.error && isMissingColumnSelectError(userRes.error)) {
+    userRes = await sb.from('usuarios').select('*').eq('uid', uid).maybeSingle();
+  }
   const u = userRes.data as (UsuarioRow & { role?: string }) | null;
   const isPassenger = String(u?.role || '').trim().toLowerCase() === 'passenger';
 
-  const vehPromise = isPassenger
-    ? Promise.resolve({ data: null, error: null })
-    : sb
+  let vehRows: VehiculoRow[] = [];
+  if (!isPassenger) {
+    let vehListRes = await sb
+      .from('vehiculos_documentos')
+      .select(getVehiculosSelectCols())
+      .eq('driver_uid', uid)
+      .order('updated_at', { ascending: false });
+    if (vehListRes.error && isMissingColumnSelectError(vehListRes.error)) {
+      vehiculosExtendedSelectSupported = false;
+      vehListRes = await sb
         .from('vehiculos_documentos')
-        .select(KYC_VEHICULO_PATH_COLS)
+        .select(VEHICULOS_CORE_COLS)
         .eq('driver_uid', uid)
-        .limit(1)
-        .maybeSingle();
+        .order('updated_at', { ascending: false });
+      if (vehListRes.error && isMissingColumnSelectError(vehListRes.error)) {
+        vehiculosCoreColsSupported = false;
+        vehListRes = await sb
+          .from('vehiculos_documentos')
+          .select('*')
+          .eq('driver_uid', uid)
+          .order('updated_at', { ascending: false });
+      }
+    }
+    vehRows = ((vehListRes.data as VehiculoRow[]) || []).filter((r) => r.driver_uid === uid);
+    if (vehRows.length > 0) {
+      await hydrateVehiculoLicenseMeta(vehRows);
+    }
+  }
 
-  const rootListPromise = sb.storage.from(KYC_BUCKET_NAME).list(uid, { limit: 100 });
-  const [vehRes, rootListRes] = await Promise.all([vehPromise, rootListPromise]);
+  const rootListRes = await sb.storage.from(KYC_BUCKET_NAME).list(uid, { limit: 100 });
 
   const pathByDocType = new Map<KycDocType, string>();
-  const storageMetaByPath = new Map<string, { name: string; updatedAt: string | null | undefined }>();
+  const storageMetaByPath = new Map<string, { name: string; folder: string; updatedAt: string | null | undefined }>();
+  const folderDocPathMap = new Map<string, Map<KycDocType, string>>();
 
   // Discover subfolders under uid/ (e.g. moto, carro, taxi)
   const subFolders: string[] = [];
@@ -574,20 +634,32 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
     if (!subFolders.includes(t)) subFolders.push(t);
   }
 
-  const subListPromises = subFolders.map((sub) =>
-    sb.storage
-      .from(KYC_BUCKET_NAME)
-      .list(`${uid}/${sub}`, { limit: 50 })
-      .then((res) => ({ sub, data: res.data || [] }))
-      .catch(() => ({ sub, data: [] }))
+  const subLists = await Promise.all(
+    subFolders.map((sub) =>
+      sb.storage
+        .from(KYC_BUCKET_NAME)
+        .list(`${uid}/${sub}`, { limit: 50 })
+        .then((res) => ({ sub, data: res.data || [] }))
+        .catch(() => ({ sub, data: [] }))
+    )
   );
 
-  const subLists = await Promise.all(subListPromises);
-  const allFileObjects: Array<{ name: string; folder?: string; updated_at?: string | null; created_at?: string | null; id?: any; metadata?: any }> = [];
+  const allFileObjects: Array<{
+    name: string;
+    folder: string;
+    updated_at?: string | null;
+    created_at?: string | null;
+  }> = [];
+
   if (rootListRes.data && Array.isArray(rootListRes.data)) {
     for (const f of rootListRes.data) {
       if (f.name && f.name !== '.emptyFolderPlaceholder' && (f.id || f.metadata)) {
-        allFileObjects.push({ name: f.name, folder: '', updated_at: f.updated_at, created_at: f.created_at });
+        allFileObjects.push({
+          name: f.name,
+          folder: '',
+          updated_at: f.updated_at,
+          created_at: f.created_at,
+        });
       }
     }
   }
@@ -595,7 +667,12 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
     if (Array.isArray(sl.data)) {
       for (const f of sl.data) {
         if (f.name && f.name !== '.emptyFolderPlaceholder') {
-          allFileObjects.push({ name: f.name, folder: sl.sub, updated_at: f.updated_at, created_at: f.created_at });
+          allFileObjects.push({
+            name: f.name,
+            folder: sl.sub,
+            updated_at: f.updated_at,
+            created_at: f.created_at,
+          });
         }
       }
     }
@@ -610,19 +687,29 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
   for (const fileObj of sortedFiles) {
     const fileName = String(fileObj.name || '').trim();
     if (!fileName) continue;
-    const folder = fileObj.folder ? fileObj.folder.trim() : '';
+    const folder = fileObj.folder ? fileObj.folder.trim().toLowerCase() : '';
     const fullPath = folder ? `${uid}/${folder}/${fileName}` : `${uid}/${fileName}`;
     storageMetaByPath.set(fullPath, {
       name: fileName,
+      folder,
       updatedAt: (fileObj.updated_at || fileObj.created_at || null) as string | null,
     });
     const resolvedDoc = resolveDocTypeFromFileName(fileName);
-    if (resolvedDoc && !pathByDocType.has(resolvedDoc)) {
-      pathByDocType.set(resolvedDoc, fullPath);
+    if (resolvedDoc) {
+      if (!folderDocPathMap.has(folder)) {
+        folderDocPathMap.set(folder, new Map<KycDocType, string>());
+      }
+      const fMap = folderDocPathMap.get(folder)!;
+      if (!fMap.has(resolvedDoc)) {
+        fMap.set(resolvedDoc, fullPath);
+      }
+      if (!pathByDocType.has(resolvedDoc)) {
+        pathByDocType.set(resolvedDoc, fullPath);
+      }
     }
   }
 
-  // 2. Also include explicit DB path columns on usuarios & vehiculos_documentos (strictly checked for driver_uid === uid)
+  // Identity / user-level DB path columns
   if (u?.foto_perfil_path && !pathByDocType.has('profile_live')) {
     pathByDocType.set('profile_live', u.foto_perfil_path);
   }
@@ -636,53 +723,87 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
     pathByDocType.set('plate_photo', u.plate_photo_path);
   }
 
-  const v = isPassenger ? null : (vehRes.data as Partial<VehiculoRow> | null);
-  if (v && v.driver_uid === uid) {
+  const activePlateUpper = (u?.active_plate || '').trim().toUpperCase();
+  const primaryVeh =
+    vehRows.find((r) => r.plate.toUpperCase() === activePlateUpper) || vehRows[0] || null;
+
+  const extraVehicleDbPaths = new Set<string>();
+  for (const veh of vehRows) {
+    for (const col of Object.values(DOC_PATH_COLUMN) as Array<keyof VehiculoRow>) {
+      const p = veh[col];
+      if (typeof p === 'string' && p && p.startsWith(`${uid}/`)) {
+        extraVehicleDbPaths.add(p);
+      }
+    }
+  }
+
+  if (primaryVeh) {
+    const primaryType = resolveVehicleType({
+      vehicleType: primaryVeh.vehicle_type || vehiculoTypeFallbackMap.get(primaryVeh.plate),
+      motoBrand: primaryVeh.moto_brand,
+      motoModel: primaryVeh.moto_model,
+      motoColor: primaryVeh.moto_color,
+      plate: primaryVeh.plate,
+    });
+    const primaryFolderMap = folderDocPathMap.get(primaryType);
+    for (const dt of VEHICLE_SPECIFIC_DOC_TYPES) {
+      const folderPath = primaryFolderMap?.get(dt);
+      const col = DOC_PATH_COLUMN[dt];
+      const dbPath = col && typeof primaryVeh[col] === 'string' ? (primaryVeh[col] as string) : '';
+      if (folderPath) {
+        pathByDocType.set(dt, folderPath);
+      } else if (dbPath && dbPath.startsWith(`${uid}/`)) {
+        pathByDocType.set(dt, dbPath);
+      }
+    }
     for (const [docType, col] of Object.entries(DOC_PATH_COLUMN) as Array<[KycDocType, keyof VehiculoRow]>) {
-      const p = v[col];
+      if (VEHICLE_SPECIFIC_DOC_TYPES.includes(docType)) continue;
+      const p = primaryVeh[col];
       if (typeof p === 'string' && p && !pathByDocType.has(docType)) {
         pathByDocType.set(docType, p);
       }
     }
   }
 
-  // Record detected docs in fallback cache so listing stays in sync (including empty after deletions)
+  // Record detected docs in fallback cache so listing stays in sync
   userStorageDocFallbackMap.set(uid, Array.from(pathByDocType.keys()));
 
   const allUniquePaths = Array.from(
-    new Set<string>([...Array.from(storageMetaByPath.keys()), ...Array.from(pathByDocType.values())])
+    new Set<string>([
+      ...Array.from(storageMetaByPath.keys()),
+      ...Array.from(pathByDocType.values()),
+      ...Array.from(extraVehicleDbPaths),
+    ])
   );
-  if (allUniquePaths.length === 0) {
-    return { photos: {}, storageFiles: [] };
-  }
 
   const signedByPath = new Map<string, string>();
-  const { data: signedList, error: signErr } = await sb.storage
-    .from(KYC_BUCKET_NAME)
-    .createSignedUrls(allUniquePaths, 600);
+  if (allUniquePaths.length > 0) {
+    const { data: signedList, error: signErr } = await sb.storage
+      .from(KYC_BUCKET_NAME)
+      .createSignedUrls(allUniquePaths, 600);
 
-  if (!signErr && Array.isArray(signedList)) {
-    allUniquePaths.forEach((p, idx) => {
-      const byPath = signedList.find((item) => item?.path === p && item?.signedUrl);
-      const item = byPath || signedList[idx];
-      if (item?.signedUrl) {
-        signedByPath.set(p, item.signedUrl);
-      }
-    });
-  }
+    if (!signErr && Array.isArray(signedList)) {
+      allUniquePaths.forEach((p, idx) => {
+        const byPath = signedList.find((item) => item?.path === p && item?.signedUrl);
+        const item = byPath || signedList[idx];
+        if (item?.signedUrl) {
+          signedByPath.set(p, item.signedUrl);
+        }
+      });
+    }
 
-  // Fallback per-path signing if batch signing failed or missed valid storage files
-  const missingUrlPaths = allUniquePaths.filter((p) => !signedByPath.has(p));
-  if (missingUrlPaths.length > 0) {
-    const individualResults = await Promise.allSettled(
-      missingUrlPaths.map(async (p) => {
-        const res = await sb.storage.from(KYC_BUCKET_NAME).createSignedUrl(p, 600);
-        return { path: p, signedUrl: res.data?.signedUrl || '' };
-      })
-    );
-    for (const r of individualResults) {
-      if (r.status === 'fulfilled' && r.value.signedUrl) {
-        signedByPath.set(r.value.path, r.value.signedUrl);
+    const missingUrlPaths = allUniquePaths.filter((p) => !signedByPath.has(p));
+    if (missingUrlPaths.length > 0) {
+      const individualResults = await Promise.allSettled(
+        missingUrlPaths.map(async (p) => {
+          const res = await sb.storage.from(KYC_BUCKET_NAME).createSignedUrl(p, 600);
+          return { path: p, signedUrl: res.data?.signedUrl || '' };
+        })
+      );
+      for (const r of individualResults) {
+        if (r.status === 'fulfilled' && r.value.signedUrl) {
+          signedByPath.set(r.value.path, r.value.signedUrl);
+        }
       }
     }
   }
@@ -712,7 +833,99 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
     });
   }
 
-  return { photos, storageFiles };
+  // Build strict per-vehicle dossiers reading from {uid}/{tipo_vehiculo}/ + vehiculos_documentos row
+  const rootFilesMap = folderDocPathMap.get('');
+  const vehicles: VehicleDossierRecord[] = isPassenger
+    ? []
+    : vehRows.map((veh) => {
+        const vType = resolveVehicleType({
+          vehicleType: veh.vehicle_type || vehiculoTypeFallbackMap.get(veh.plate),
+          motoBrand: veh.moto_brand,
+          motoModel: veh.moto_model,
+          motoColor: veh.moto_color,
+          plate: veh.plate,
+        });
+        const fb = vehiculoDossierMetaFallbackMap.get(veh.plate);
+        const typeFolderMap = folderDocPathMap.get(vType);
+
+        const resolveVehDocPath = (docType: KycDocType, dbColVal?: string | null): string => {
+          const fromTypeFolder = typeFolderMap?.get(docType);
+          if (fromTypeFolder) return fromTypeFolder;
+          const cleanDbVal = typeof dbColVal === 'string' && dbColVal.startsWith(`${uid}/`) ? dbColVal : '';
+          if (cleanDbVal) {
+            const pathFolder = getPathVehicleFolder(cleanDbVal, uid);
+            // Strictly reject paths belonging to a different vehicle category folder
+            if (!pathFolder || pathFolder === vType) {
+              return cleanDbVal;
+            }
+          }
+          if (vehRows.length === 1 && !VEHICLE_SPECIFIC_DOC_TYPES.includes(docType)) {
+            return rootFilesMap?.get(docType) || '';
+          }
+          if (vehRows.length === 1) {
+            const rootFallback = rootFilesMap?.get(docType);
+            if (rootFallback) return rootFallback;
+          }
+          return '';
+        };
+
+        const resolveLicenseDocPath = (): string => {
+          const fromTypeFolder = typeFolderMap?.get('driver_license');
+          if (fromTypeFolder) return fromTypeFolder;
+          if (veh.licencia_path && veh.licencia_path.startsWith(`${uid}/`)) {
+            return veh.licencia_path;
+          }
+          return rootFilesMap?.get('driver_license') || pathByDocType.get('driver_license') || '';
+        };
+
+        const vehiclePhotoPath = resolveVehDocPath(
+          'vehicle_photo',
+          veh.foto_vehiculo_path || fb?.fotoVehiculoPath
+        );
+        const platePhotoPath = resolveVehDocPath('plate_photo', veh.plate_photo_path);
+        const propertyCardPath = resolveVehDocPath('property_card', veh.tarjeta_propiedad_path);
+        const soatPath = resolveVehDocPath('soat', veh.soat_path);
+        const driverLicensePath = resolveLicenseDocPath();
+
+        return {
+          plate: veh.plate,
+          vehicleType: vType,
+          motoBrand: veh.moto_brand || '',
+          motoModel: veh.moto_model || '',
+          motoColor: veh.moto_color || '',
+          verificationStatus: veh.verification_status,
+          isAvailable: Boolean(veh.is_available),
+          isBlocked: Boolean(veh.is_blocked),
+          isActivePlate:
+            Boolean(activePlateUpper && veh.plate.toUpperCase() === activePlateUpper) ||
+            vehRows.length === 1,
+          soatVencimiento:
+            normalizeLicenseExpiryDate(veh.soat_vencimiento) || fb?.soatVencimiento || null,
+          tecnomecanicaVencimiento:
+            normalizeLicenseExpiryDate(veh.tecnomecanica_vencimiento) ||
+            fb?.tecnomecanicaVencimiento ||
+            null,
+          licenciaVencimiento:
+            normalizeLicenseExpiryDate(veh.licencia_vencimiento) || fb?.licenciaVencimiento || null,
+          fotoVehiculoPath: vehiclePhotoPath || '',
+          docs: {
+            vehicle_photo: vehiclePhotoPath ? signedByPath.get(vehiclePhotoPath) : undefined,
+            plate_photo: platePhotoPath ? signedByPath.get(platePhotoPath) : undefined,
+            property_card: propertyCardPath ? signedByPath.get(propertyCardPath) : undefined,
+            soat: soatPath ? signedByPath.get(soatPath) : undefined,
+            driver_license: driverLicensePath ? signedByPath.get(driverLicensePath) : undefined,
+          },
+          docPaths: {
+            vehicle_photo: vehiclePhotoPath || undefined,
+            plate_photo: platePhotoPath || undefined,
+            property_card: propertyCardPath || undefined,
+            soat: soatPath || undefined,
+            driver_license: driverLicensePath || undefined,
+          },
+        };
+      });
+
+  return { photos, storageFiles, vehicles };
 }
 
 export async function listUserKycSignedUrls(
@@ -1335,11 +1548,17 @@ const vehiculoRuntimeMap = new Map<
 >();
 
 const vehiculoTypeFallbackMap = new Map<string, VehicleType>();
-const vehiculoLicenseMetaFallbackMap = new Map<
-  string,
-  { licenciaConduccionUrl?: string; licenciaVencimiento?: string | null }
->();
+interface VehiculoDossierMeta {
+  licenciaConduccionUrl?: string;
+  licenciaVencimiento?: string | null;
+  soatVencimiento?: string | null;
+  tecnomecanicaVencimiento?: string | null;
+  fotoVehiculoPath?: string;
+}
+const vehiculoLicenseMetaFallbackMap = new Map<string, VehiculoDossierMeta>();
+const vehiculoDossierMetaFallbackMap = vehiculoLicenseMetaFallbackMap;
 let vehiculosLicenseColsSupported = true;
+let vehiculosDossierColsSupported = true;
 
 export function normalizeLicenseExpiryDate(val: unknown): string | null {
   if (typeof val !== 'string') return null;
@@ -1350,6 +1569,29 @@ function isMissingLicenseExtraColError(err: { message?: string; code?: string } 
   if (!err) return false;
   const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase();
   return msg.includes('licencia_conduccion_url') || msg.includes('licencia_vencimiento');
+}
+
+function isMissingDossierExtraColError(err: { message?: string; code?: string } | null): boolean {
+  if (!err) return false;
+  const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase();
+  return (
+    msg.includes('foto_vehiculo_path') ||
+    msg.includes('soat_vencimiento') ||
+    msg.includes('tecnomecanica_vencimiento') ||
+    msg.includes('pgrst204') ||
+    msg.includes('42703')
+  );
+}
+
+function setVehiculoDossierMetaFallback(plate: string, patch: Partial<VehiculoDossierMeta>) {
+  const prev = vehiculoDossierMetaFallbackMap.get(plate) || {};
+  const next: VehiculoDossierMeta = { ...prev };
+  if ('licenciaConduccionUrl' in patch) next.licenciaConduccionUrl = patch.licenciaConduccionUrl;
+  if ('licenciaVencimiento' in patch) next.licenciaVencimiento = patch.licenciaVencimiento;
+  if ('soatVencimiento' in patch) next.soatVencimiento = patch.soatVencimiento;
+  if ('tecnomecanicaVencimiento' in patch) next.tecnomecanicaVencimiento = patch.tecnomecanicaVencimiento;
+  if ('fotoVehiculoPath' in patch) next.fotoVehiculoPath = patch.fotoVehiculoPath;
+  vehiculoDossierMetaFallbackMap.set(plate, next);
 }
 
 async function createLicenseSignedUrl(objectPath: string): Promise<string> {
@@ -1372,55 +1614,109 @@ async function createLicenseSignedUrl(objectPath: string): Promise<string> {
 
 async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
   if (!rows.length) return;
-  if (vehiculosLicenseColsSupported) {
-    const plates = Array.from(new Set(rows.map((r) => r.plate).filter(Boolean)));
-    if (plates.length > 0) {
-      try {
-        const sb = getSupabaseAdmin();
-        const { data, error } = await sb
+  const plates = Array.from(new Set(rows.map((r) => r.plate).filter(Boolean)));
+  if (plates.length > 0 && (vehiculosDossierColsSupported || vehiculosLicenseColsSupported)) {
+    try {
+      const sb = getSupabaseAdmin();
+      let rowsData: unknown[] | null = null;
+      let queryError: unknown = null;
+      if (vehiculosDossierColsSupported) {
+        const res = await sb
+          .from('vehiculos_documentos')
+          .select(
+            'plate, licencia_conduccion_url, licencia_vencimiento, soat_vencimiento, tecnomecanica_vencimiento, foto_vehiculo_path'
+          )
+          .in('plate', plates);
+        rowsData = res.data as unknown[] | null;
+        queryError = res.error;
+        if (queryError && isMissingDossierExtraColError(queryError)) {
+          vehiculosDossierColsSupported = false;
+          if (vehiculosLicenseColsSupported) {
+            const fallbackRes = await sb
+              .from('vehiculos_documentos')
+              .select('plate, licencia_conduccion_url, licencia_vencimiento')
+              .in('plate', plates);
+            rowsData = fallbackRes.data as unknown[] | null;
+            queryError = fallbackRes.error;
+          }
+        }
+      } else {
+        const res = await sb
           .from('vehiculos_documentos')
           .select('plate, licencia_conduccion_url, licencia_vencimiento')
           .in('plate', plates);
-        if (error) {
-          if (isMissingLicenseExtraColError(error) || isMissingColumnSelectError(error)) {
-            vehiculosLicenseColsSupported = false;
-          }
-        } else if (Array.isArray(data)) {
-          const metaByPlate = new Map<
-            string,
-            { licencia_conduccion_url?: string | null; licencia_vencimiento?: string | null }
-          >();
-          for (const item of data as Array<{
-            plate?: string;
+        rowsData = res.data as unknown[] | null;
+        queryError = res.error;
+      }
+      if (queryError) {
+        if (isMissingLicenseExtraColError(queryError) || isMissingColumnSelectError(queryError)) {
+          vehiculosLicenseColsSupported = false;
+        }
+      } else if (Array.isArray(rowsData)) {
+        const data = rowsData;
+        const metaByPlate = new Map<
+          string,
+          {
             licencia_conduccion_url?: string | null;
             licencia_vencimiento?: string | null;
-          }>) {
-            if (item.plate) metaByPlate.set(item.plate, item);
+            soat_vencimiento?: string | null;
+            tecnomecanica_vencimiento?: string | null;
+            foto_vehiculo_path?: string | null;
           }
-          for (const row of rows) {
-            const dbMeta = metaByPlate.get(row.plate);
-            if (dbMeta) {
-              if (dbMeta.licencia_conduccion_url) {
-                row.licencia_conduccion_url = dbMeta.licencia_conduccion_url;
-              }
-              if (dbMeta.licencia_vencimiento) {
-                row.licencia_vencimiento = normalizeLicenseExpiryDate(dbMeta.licencia_vencimiento);
-              }
+        >();
+        for (const item of data as Array<{
+          plate?: string;
+          licencia_conduccion_url?: string | null;
+          licencia_vencimiento?: string | null;
+          soat_vencimiento?: string | null;
+          tecnomecanica_vencimiento?: string | null;
+          foto_vehiculo_path?: string | null;
+        }>) {
+          if (item.plate) metaByPlate.set(item.plate, item);
+        }
+        for (const row of rows) {
+          const dbMeta = metaByPlate.get(row.plate);
+          if (dbMeta) {
+            if (dbMeta.licencia_conduccion_url) {
+              row.licencia_conduccion_url = dbMeta.licencia_conduccion_url;
+            }
+            if (dbMeta.licencia_vencimiento) {
+              row.licencia_vencimiento = normalizeLicenseExpiryDate(dbMeta.licencia_vencimiento);
+            }
+            if (dbMeta.soat_vencimiento) {
+              row.soat_vencimiento = normalizeLicenseExpiryDate(dbMeta.soat_vencimiento);
+            }
+            if (dbMeta.tecnomecanica_vencimiento) {
+              row.tecnomecanica_vencimiento = normalizeLicenseExpiryDate(
+                dbMeta.tecnomecanica_vencimiento
+              );
+            }
+            if (dbMeta.foto_vehiculo_path) {
+              row.foto_vehiculo_path = dbMeta.foto_vehiculo_path;
             }
           }
         }
-      } catch {
-        // Keep fallback map values
       }
+    } catch {
+      // Keep fallback map values
     }
   }
   for (const row of rows) {
-    const fb = vehiculoLicenseMetaFallbackMap.get(row.plate);
+    const fb = vehiculoDossierMetaFallbackMap.get(row.plate);
     if (!row.licencia_conduccion_url && fb?.licenciaConduccionUrl) {
       row.licencia_conduccion_url = fb.licenciaConduccionUrl;
     }
     if (!row.licencia_vencimiento && fb?.licenciaVencimiento) {
       row.licencia_vencimiento = fb.licenciaVencimiento;
+    }
+    if (!row.soat_vencimiento && fb?.soatVencimiento) {
+      row.soat_vencimiento = fb.soatVencimiento;
+    }
+    if (!row.tecnomecanica_vencimiento && fb?.tecnomecanicaVencimiento) {
+      row.tecnomecanica_vencimiento = fb.tecnomecanicaVencimiento;
+    }
+    if (!row.foto_vehiculo_path && fb?.fotoVehiculoPath) {
+      row.foto_vehiculo_path = fb.fotoVehiculoPath;
     }
   }
 }
@@ -1514,7 +1810,7 @@ function enrichVehiculoRow(
     resolvedVehicleType
   );
 
-  const licenseFallback = vehiculoLicenseMetaFallbackMap.get(row.plate);
+  const dossierFallback = vehiculoDossierMetaFallbackMap.get(row.plate);
   return {
     ...row,
     vehicle_type: resolvedVehicleType,
@@ -1534,13 +1830,22 @@ function enrichVehiculoRow(
     distance_meters: distanceMeters,
     licencia_conduccion_url:
       row.licencia_conduccion_url ||
-      licenseFallback?.licenciaConduccionUrl ||
+      dossierFallback?.licenciaConduccionUrl ||
       row.licencia_path ||
       null,
     licencia_vencimiento:
       normalizeLicenseExpiryDate(row.licencia_vencimiento) ||
-      licenseFallback?.licenciaVencimiento ||
+      dossierFallback?.licenciaVencimiento ||
       null,
+    soat_vencimiento:
+      normalizeLicenseExpiryDate(row.soat_vencimiento) ||
+      dossierFallback?.soatVencimiento ||
+      null,
+    tecnomecanica_vencimiento:
+      normalizeLicenseExpiryDate(row.tecnomecanica_vencimiento) ||
+      dossierFallback?.tecnomecanicaVencimiento ||
+      null,
+    foto_vehiculo_path: row.foto_vehiculo_path || dossierFallback?.fotoVehiculoPath || '',
   };
 }
 
@@ -1742,6 +2047,9 @@ export async function listVehiculosByDriverUid(uid: string): Promise<VehiculoRow
   }
   throwIfError(listRes.error, 'vehiculos.listByDriver');
   const rows = (listRes.data as VehiculoRow[]) || [];
+  if (rows.length > 0) {
+    await hydrateVehiculoLicenseMeta(rows);
+  }
   return rows.map((row) =>
     enrichVehiculoRow(
       row,
@@ -1822,6 +2130,9 @@ export async function registerOrUpdateDriverVehicle(params: {
   motoModel: string;
   motoColor: string;
   photos?: Partial<Record<KycDocType, unknown>>;
+  soatVencimiento?: string | null;
+  tecnomecanicaVencimiento?: string | null;
+  licenciaVencimiento?: string | null;
   setAsActive?: boolean;
 }): Promise<{ vehicle: VehiculoRow; vehicles: VehiculoRow[] }> {
   const sb = getSupabaseAdmin();
@@ -1883,11 +2194,40 @@ export async function registerOrUpdateDriverVehicle(params: {
     '';
   const platePhotoPath =
     uploadedPaths.plate_photo || plateOwner?.plate_photo_path || '';
+  const fotoVehiculoPath =
+    uploadedPaths.vehicle_photo || plateOwner?.foto_vehiculo_path || '';
+
+  const existingDossierFb = vehiculoDossierMetaFallbackMap.get(cleanPlate);
+  const resolvedSoatVenc =
+    normalizeLicenseExpiryDate(params.soatVencimiento) ??
+    normalizeLicenseExpiryDate(plateOwner?.soat_vencimiento) ??
+    existingDossierFb?.soatVencimiento ??
+    null;
+  const resolvedTecnoVenc =
+    normalizeLicenseExpiryDate(params.tecnomecanicaVencimiento) ??
+    normalizeLicenseExpiryDate(plateOwner?.tecnomecanica_vencimiento) ??
+    existingDossierFb?.tecnomecanicaVencimiento ??
+    null;
+  const resolvedLicVenc =
+    normalizeLicenseExpiryDate(params.licenciaVencimiento) ??
+    normalizeLicenseExpiryDate(plateOwner?.licencia_vencimiento) ??
+    normalizeLicenseExpiryDate(primaryVeh?.licencia_vencimiento) ??
+    existingDossierFb?.licenciaVencimiento ??
+    null;
+
+  setVehiculoDossierMetaFallback(cleanPlate, {
+    soatVencimiento: resolvedSoatVenc,
+    tecnomecanicaVencimiento: resolvedTecnoVenc,
+    licenciaVencimiento: resolvedLicVenc,
+    fotoVehiculoPath: fotoVehiculoPath || undefined,
+  });
 
   const userIsApproved =
     existingUser.account_status === 'APROBADO' ||
     existingUser.estado_conductor === 'APROBADO';
-  const hasVehicleDocs = Boolean(soatPath || tarjetaPath || platePhotoPath || plateOwner);
+  const hasVehicleDocs = Boolean(
+    soatPath || tarjetaPath || platePhotoPath || fotoVehiculoPath || plateOwner
+  );
   const nextVehVerification: AccountStatus =
     plateOwner?.verification_status === 'APROBADO'
       ? 'APROBADO'
@@ -1934,6 +2274,8 @@ export async function registerOrUpdateDriverVehicle(params: {
 
   let includeVehicleTypeCol = true;
   let includePlatePhotoCol = Boolean(platePhotoPath);
+  let includeDossierCols = vehiculosDossierColsSupported;
+  let includeLicenseCols = vehiculosLicenseColsSupported && Boolean(resolvedLicVenc);
   const attemptUpsert = async () => {
     const payload: Record<string, unknown> = { ...basePayload };
     if (includeVehicleTypeCol) {
@@ -1941,6 +2283,14 @@ export async function registerOrUpdateDriverVehicle(params: {
     }
     if (includePlatePhotoCol && platePhotoPath) {
       payload.plate_photo_path = platePhotoPath;
+    }
+    if (includeDossierCols) {
+      if (fotoVehiculoPath) payload.foto_vehiculo_path = fotoVehiculoPath;
+      if (resolvedSoatVenc) payload.soat_vencimiento = resolvedSoatVenc;
+      if (resolvedTecnoVenc) payload.tecnomecanica_vencimiento = resolvedTecnoVenc;
+    }
+    if (includeLicenseCols && resolvedLicVenc) {
+      payload.licencia_vencimiento = resolvedLicVenc;
     }
     return sb
       .from('vehiculos_documentos')
@@ -1950,8 +2300,18 @@ export async function registerOrUpdateDriverVehicle(params: {
   };
 
   let vehRes = await attemptUpsert();
-  for (let retry = 0; retry < 3 && vehRes.error; retry += 1) {
+  for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
     let handled = false;
+    if (isMissingDossierExtraColError(vehRes.error) && includeDossierCols) {
+      includeDossierCols = false;
+      vehiculosDossierColsSupported = false;
+      handled = true;
+    }
+    if (isMissingLicenseExtraColError(vehRes.error) && includeLicenseCols) {
+      includeLicenseCols = false;
+      vehiculosLicenseColsSupported = false;
+      handled = true;
+    }
     if (isMissingVehiculoExtendedColError(vehRes.error) && includeVehicleTypeCol) {
       includeVehicleTypeCol = false;
       handled = true;
@@ -2457,6 +2817,7 @@ export function computeDocLists(
     if (v.tarjeta_propiedad_path) submittedSet.add('property_card');
     if (v.selfie_con_cedula_path) submittedSet.add('selfie_with_id');
     if (v.plate_photo_path) submittedSet.add('plate_photo');
+    if (v.foto_vehiculo_path) submittedSet.add('vehicle_photo');
   }
 
   const requiredDocs: readonly KycDocType[] =
@@ -2472,17 +2833,20 @@ export function computeDocLists(
 export function buildKycApplicationView(
   u: UsuarioRow,
   v?: VehiculoRow | null,
-  resolvedAuthorityRole?: 'SUPER_ADMIN' | 'ADMIN' | 'SOPORTE' | 'USER'
+  resolvedAuthorityRole?: 'SUPER_ADMIN' | 'ADMIN' | 'SOPORTE' | 'USER',
+  driverVehicles?: VehiculoRow[]
 ) {
-  const { submittedDocs, missingDocs } = computeDocLists(u.role, u.foto_perfil_path, v, {
+  const isPassengerOnly = String(u.role || '').trim().toLowerCase() === 'passenger';
+  const effectiveVeh = isPassengerOnly ? null : v || null;
+  const { submittedDocs, missingDocs } = computeDocLists(u.role, u.foto_perfil_path, effectiveVeh, {
     uid: u.uid,
     cedulaFrentePath: u.cedula_frente_path,
     selfieWithIdPath: u.selfie_con_cedula_path,
-    platePhotoPath: u.plate_photo_path,
+    platePhotoPath: isPassengerOnly ? '' : u.plate_photo_path,
     existingSubmitted: Array.isArray(u.documentos_subidos) ? u.documentos_subidos : undefined,
   });
   const provisionalUntil =
-    resolveUsuarioProvisionalUntil(u) || (v ? resolveVehiculoProvisionalUntil(v) : null) || null;
+    resolveUsuarioProvisionalUntil(u) || (effectiveVeh ? resolveVehiculoProvisionalUntil(effectiveVeh) : null) || null;
   const pendingReviewDocs = resolvePendingReviewDocs(u);
   const actualizadoParaRevision = Boolean(
     u.actualizado_para_revision ||
@@ -2503,7 +2867,70 @@ export function buildKycApplicationView(
   const authorityRole = resolvedAuthorityRole || fallbackAuthority;
 
   const withSplit = attachSplitStatusSync(u);
-  const licenseFb = v?.plate ? vehiculoLicenseMetaFallbackMap.get(v.plate) : undefined;
+  const licenseFb = effectiveVeh?.plate ? vehiculoDossierMetaFallbackMap.get(effectiveVeh.plate) : undefined;
+
+  const vehListSource = isPassengerOnly
+    ? []
+    : driverVehicles && driverVehicles.length > 0
+    ? driverVehicles.filter((item) => item.driver_uid === u.uid)
+    : effectiveVeh
+    ? [effectiveVeh]
+    : [];
+
+  const activeUpper = (u.active_plate || '').trim().toUpperCase();
+  const mappedVehicles: VehicleDossierRecord[] = vehListSource.map((vehItem) => {
+    const itemType = resolveVehicleType({
+      vehicleType: vehItem.vehicle_type || vehiculoTypeFallbackMap.get(vehItem.plate),
+      motoBrand: vehItem.moto_brand,
+      motoModel: vehItem.moto_model,
+      motoColor: vehItem.moto_color,
+      plate: vehItem.plate,
+    });
+    const itemFb = vehiculoDossierMetaFallbackMap.get(vehItem.plate);
+    return {
+      plate: vehItem.plate,
+      vehicleType: itemType,
+      motoBrand: vehItem.moto_brand || '',
+      motoModel: vehItem.moto_model || '',
+      motoColor: vehItem.moto_color || '',
+      verificationStatus: vehItem.verification_status,
+      isAvailable: Boolean(vehItem.is_available),
+      isBlocked: Boolean(vehItem.is_blocked),
+      isActivePlate:
+        Boolean(activeUpper && vehItem.plate.toUpperCase() === activeUpper) ||
+        vehListSource.length === 1,
+      soatVencimiento:
+        normalizeLicenseExpiryDate(vehItem.soat_vencimiento) || itemFb?.soatVencimiento || null,
+      tecnomecanicaVencimiento:
+        normalizeLicenseExpiryDate(vehItem.tecnomecanica_vencimiento) ||
+        itemFb?.tecnomecanicaVencimiento ||
+        null,
+      licenciaVencimiento:
+        normalizeLicenseExpiryDate(vehItem.licencia_vencimiento) ||
+        itemFb?.licenciaVencimiento ||
+        null,
+      fotoVehiculoPath: vehItem.foto_vehiculo_path || itemFb?.fotoVehiculoPath || '',
+      docs: {},
+      docPaths: {
+        vehicle_photo: vehItem.foto_vehiculo_path || itemFb?.fotoVehiculoPath || undefined,
+        plate_photo: vehItem.plate_photo_path || undefined,
+        property_card: vehItem.tarjeta_propiedad_path || undefined,
+        soat: vehItem.soat_path || undefined,
+        driver_license: vehItem.licencia_path || undefined,
+      },
+    };
+  });
+
+  const primaryVehicleType: VehicleType = effectiveVeh
+    ? resolveVehicleType({
+        vehicleType: effectiveVeh.vehicle_type || vehiculoTypeFallbackMap.get(effectiveVeh.plate),
+        motoBrand: effectiveVeh.moto_brand,
+        motoModel: effectiveVeh.moto_model,
+        motoColor: effectiveVeh.moto_color,
+        plate: effectiveVeh.plate,
+      })
+    : 'moto';
+
   return {
     uid: u.uid,
     email: u.email,
@@ -2516,12 +2943,13 @@ export function buildKycApplicationView(
     authority_role: authorityRole,
     emergency_contact_name: u.emergency_contact_name,
     emergency_contact_phone: u.emergency_contact_phone,
-    plate: v?.plate || u.active_plate || '',
-    moto_brand: v?.moto_brand || '',
-    moto_model: v?.moto_model || '',
-    moto_color: v?.moto_color || '',
-    base_fare: v?.base_fare ?? 2000,
-    rate_per_minute: v?.rate_per_minute ?? 450,
+    plate: isPassengerOnly ? '' : effectiveVeh?.plate || u.active_plate || '',
+    vehicle_type: isPassengerOnly ? undefined : primaryVehicleType,
+    moto_brand: isPassengerOnly ? '' : effectiveVeh?.moto_brand || '',
+    moto_model: isPassengerOnly ? '' : effectiveVeh?.moto_model || '',
+    moto_color: isPassengerOnly ? '' : effectiveVeh?.moto_color || '',
+    base_fare: effectiveVeh?.base_fare ?? 2000,
+    rate_per_minute: effectiveVeh?.rate_per_minute ?? 450,
     account_status: u.account_status,
     verificado_admin:
       u.verificado_admin === true ? true : u.verificado_admin === false ? false : null,
@@ -2530,15 +2958,15 @@ export function buildKycApplicationView(
     estado_conductor: withSplit.estado_conductor,
     permiso_provisional_hasta: provisionalUntil,
     actualizado_para_revision: actualizadoParaRevision,
-    is_blocked: Boolean(v?.is_blocked || u.is_blocked || u.bloqueado || u.account_status === 'RECHAZADO'),
-    bloqueado: Boolean(u.bloqueado || u.is_blocked || v?.is_blocked),
+    is_blocked: Boolean(effectiveVeh?.is_blocked || u.is_blocked || u.bloqueado || u.account_status === 'RECHAZADO'),
+    bloqueado: Boolean(u.bloqueado || u.is_blocked || effectiveVeh?.is_blocked),
     rating_avg:
       typeof u.calificacion_promedio === 'number' && Number.isFinite(u.calificacion_promedio)
         ? Number(u.calificacion_promedio)
         : typeof u.rating_avg === 'number' && Number.isFinite(u.rating_avg)
         ? Number(u.rating_avg)
-        : typeof v?.rating_avg === 'number' && Number.isFinite(v.rating_avg)
-        ? Number(v.rating_avg)
+        : typeof effectiveVeh?.rating_avg === 'number' && Number.isFinite(effectiveVeh.rating_avg)
+        ? Number(effectiveVeh.rating_avg)
         : 5.0,
     rejection_reason: u.rejection_reason || '',
     reviewed_by: u.reviewed_by || '',
@@ -2548,10 +2976,31 @@ export function buildKycApplicationView(
     photoDocTypes: submittedDocs,
     missingDocTypes: missingDocs,
     pending_review_docs: pendingReviewDocs,
-    licencia_conduccion_url:
-      v?.licencia_conduccion_url || licenseFb?.licenciaConduccionUrl || v?.licencia_path || null,
-    licencia_vencimiento:
-      normalizeLicenseExpiryDate(v?.licencia_vencimiento) || licenseFb?.licenciaVencimiento || null,
+    licencia_conduccion_url: isPassengerOnly
+      ? null
+      : effectiveVeh?.licencia_conduccion_url ||
+        licenseFb?.licenciaConduccionUrl ||
+        effectiveVeh?.licencia_path ||
+        null,
+    licencia_vencimiento: isPassengerOnly
+      ? null
+      : normalizeLicenseExpiryDate(effectiveVeh?.licencia_vencimiento) ||
+        licenseFb?.licenciaVencimiento ||
+        null,
+    soat_vencimiento: isPassengerOnly
+      ? null
+      : normalizeLicenseExpiryDate(effectiveVeh?.soat_vencimiento) ||
+        licenseFb?.soatVencimiento ||
+        null,
+    tecnomecanica_vencimiento: isPassengerOnly
+      ? null
+      : normalizeLicenseExpiryDate(effectiveVeh?.tecnomecanica_vencimiento) ||
+        licenseFb?.tecnomecanicaVencimiento ||
+        null,
+    foto_vehiculo_path: isPassengerOnly
+      ? ''
+      : effectiveVeh?.foto_vehiculo_path || licenseFb?.fotoVehiculoPath || '',
+    vehicles: mappedVehicles,
     acepto_terminos: Boolean(u.acepto_terminos),
     fecha_aceptacion_terminos: u.fecha_aceptacion_terminos || null,
   };
@@ -2588,6 +3037,8 @@ export async function saveRegistrationOrSync(params: {
   ratePerMinute: number;
   photos: Partial<Record<KycDocType, unknown>>;
   licenseExpiry?: string | null;
+  soatVencimiento?: string | null;
+  tecnomecanicaVencimiento?: string | null;
   secondVehicle?: {
     plate: string;
     vehicleType: VehicleType;
@@ -2595,6 +3046,8 @@ export async function saveRegistrationOrSync(params: {
     motoModel: string;
     motoColor: string;
     photos?: Partial<Record<KycDocType, unknown>>;
+    soatVencimiento?: string | null;
+    tecnomecanicaVencimiento?: string | null;
   } | null;
   forceInitialSubmit?: boolean;
   initialAccountStatus?: AccountStatus;
@@ -2637,6 +3090,8 @@ export async function saveRegistrationOrSync(params: {
     existingVeh?.plate_photo_path ||
     existingUser?.plate_photo_path ||
     '';
+  const finalFotoVehiculoPath =
+    uploadedPaths.vehicle_photo || existingVeh?.foto_vehiculo_path || '';
 
   userExtraPathFallbackMap.set(params.uid, {
     cedulaFrentePath: finalCedulaFrentePath,
@@ -2652,6 +3107,7 @@ export async function saveRegistrationOrSync(params: {
     tarjeta_propiedad_path: uploadedPaths.property_card || existingVeh?.tarjeta_propiedad_path || '',
     selfie_con_cedula_path: finalSelfieWithIdPath,
     plate_photo_path: finalPlatePhotoPath,
+    foto_vehiculo_path: finalFotoVehiculoPath,
   };
 
   const { submittedDocs, missingDocs } = computeDocLists(
@@ -2921,7 +3377,11 @@ export async function saveRegistrationOrSync(params: {
     const canGoOnline =
       canDriverWorkWithSplitStatus(nextDriverStatus, nextProvisionalUntil) &&
       !(existingVeh?.is_blocked ?? false);
-    const { plate_photo_path: platePhotoPathVal, ...coreVehPaths } = finalVehPaths;
+    const {
+      plate_photo_path: platePhotoPathVal,
+      foto_vehiculo_path: fotoVehiculoPathVal,
+      ...coreVehPaths
+    } = finalVehPaths;
     const baseVehPayload = {
       plate: resolvedPlate,
       driver_uid: params.uid,
@@ -2949,26 +3409,40 @@ export async function saveRegistrationOrSync(params: {
       updated_at: nowIso,
     };
 
-    const existingLicenseFb = vehiculoLicenseMetaFallbackMap.get(resolvedPlate);
+    const existingLicenseFb = vehiculoDossierMetaFallbackMap.get(resolvedPlate);
     const resolvedLicenseExpiry =
       normalizeLicenseExpiryDate(params.licenseExpiry) ??
       normalizeLicenseExpiryDate(existingVeh?.licencia_vencimiento) ??
       existingLicenseFb?.licenciaVencimiento ??
+      null;
+    const resolvedSoatExpiry =
+      normalizeLicenseExpiryDate(params.soatVencimiento) ??
+      normalizeLicenseExpiryDate(existingVeh?.soat_vencimiento) ??
+      existingLicenseFb?.soatVencimiento ??
+      null;
+    const resolvedTecnoExpiry =
+      normalizeLicenseExpiryDate(params.tecnomecanicaVencimiento) ??
+      normalizeLicenseExpiryDate(existingVeh?.tecnomecanica_vencimiento) ??
+      existingLicenseFb?.tecnomecanicaVencimiento ??
       null;
     const resolvedLicenseUrl = uploadedPaths.driver_license
       ? await createLicenseSignedUrl(uploadedPaths.driver_license)
       : existingVeh?.licencia_conduccion_url ||
         existingLicenseFb?.licenciaConduccionUrl ||
         (finalVehPaths.licencia_path ? await createLicenseSignedUrl(finalVehPaths.licencia_path) : '');
-    vehiculoLicenseMetaFallbackMap.set(resolvedPlate, {
+    setVehiculoDossierMetaFallback(resolvedPlate, {
       licenciaConduccionUrl: resolvedLicenseUrl || undefined,
       licenciaVencimiento: resolvedLicenseExpiry,
+      soatVencimiento: resolvedSoatExpiry,
+      tecnomecanicaVencimiento: resolvedTecnoExpiry,
+      fotoVehiculoPath: fotoVehiculoPathVal || undefined,
     });
 
     let includeVehDocCols = true;
     let includeVehPlatePhotoCol = true;
     let includeVehTypeCol = true;
     let includeVehLicenseCols = vehiculosLicenseColsSupported;
+    let includeVehDossierCols = vehiculosDossierColsSupported;
     const attemptVehUpsert = async () => {
       const payload: Record<string, unknown> = { ...baseVehPayload };
       if (includeVehTypeCol) {
@@ -2985,12 +3459,22 @@ export async function saveRegistrationOrSync(params: {
         payload.licencia_conduccion_url = resolvedLicenseUrl;
         payload.licencia_vencimiento = resolvedLicenseExpiry;
       }
+      if (includeVehDossierCols) {
+        payload.foto_vehiculo_path = fotoVehiculoPathVal;
+        if (resolvedSoatExpiry) payload.soat_vencimiento = resolvedSoatExpiry;
+        if (resolvedTecnoExpiry) payload.tecnomecanica_vencimiento = resolvedTecnoExpiry;
+      }
       return sb.from('vehiculos_documentos').upsert(payload, { onConflict: 'plate' }).select(VEHICULOS_CORE_COLS).single();
     };
 
     let vehRes = await attemptVehUpsert();
-    for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
+    for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
       let handled = false;
+      if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
+        includeVehDossierCols = false;
+        vehiculosDossierColsSupported = false;
+        handled = true;
+      }
       if (isMissingLicenseExtraColError(vehRes.error) && includeVehLicenseCols) {
         includeVehLicenseCols = false;
         vehiculosLicenseColsSupported = false;
@@ -3016,8 +3500,11 @@ export async function saveRegistrationOrSync(params: {
       ...(vehRes.data as VehiculoRow),
       vehicle_type: resolvedPrimaryVehicleType,
       plate_photo_path: platePhotoPathVal,
+      foto_vehiculo_path: fotoVehiculoPathVal,
       licencia_conduccion_url: resolvedLicenseUrl || null,
       licencia_vencimiento: resolvedLicenseExpiry,
+      soat_vencimiento: resolvedSoatExpiry,
+      tecnomecanica_vencimiento: resolvedTecnoExpiry,
       permiso_provisional_hasta: nextProvisionalUntil,
       documentos_subidos: submittedDocs,
       documentos_pendientes: missingDocs,
@@ -3036,15 +3523,19 @@ export async function saveRegistrationOrSync(params: {
         motoModel: params.secondVehicle.motoModel,
         motoColor: params.secondVehicle.motoColor,
         photos: params.secondVehicle.photos,
+        soatVencimiento: params.secondVehicle.soatVencimiento,
+        tecnomecanicaVencimiento: params.secondVehicle.tecnomecanicaVencimiento,
+        licenciaVencimiento: resolvedLicenseExpiry,
         setAsActive: false,
       });
     }
   }
 
+  const allDriverVehs = isDriverRole ? await listVehiculosByDriverUid(params.uid).catch(() => []) : [];
   return {
     usuario: savedUser,
     vehiculo: savedVeh,
-    application: buildKycApplicationView(savedUser, savedVeh),
+    application: buildKycApplicationView(savedUser, savedVeh, undefined, allDriverVehs),
   };
 }
 
@@ -3053,6 +3544,10 @@ export async function replaceUserKycDocument(params: {
   docType: KycDocType;
   imageDataUrl: string;
   licenseExpiry?: string | null;
+  soatVencimiento?: string | null;
+  tecnomecanicaVencimiento?: string | null;
+  vehicleType?: VehicleType;
+  plate?: string;
 }) {
   const sb = getSupabaseAdmin();
   const existingUser = await getUsuarioByUid(params.uid);
@@ -3062,15 +3557,47 @@ export async function replaceUserKycDocument(params: {
     throw err;
   }
 
-  const existingVeh = await getVehiculoByDriverUid(params.uid, existingUser.active_plate);
-  const vehType = existingVeh?.vehicle_type || 'moto';
-  const uploadedPaths = await uploadKycPhotosToBucket(params.uid, {
-    [params.docType]: params.imageDataUrl,
-  }, vehType);
+  const allUserVehs =
+    String(existingUser.role || '').trim().toLowerCase() === 'passenger'
+      ? []
+      : await listVehiculosByDriverUid(params.uid).catch(() => []);
+  const cleanParamPlate = (params.plate || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const existingVeh =
+    (cleanParamPlate
+      ? allUserVehs.find((v) => v.plate.toUpperCase() === cleanParamPlate)
+      : undefined) ||
+    (params.vehicleType
+      ? allUserVehs.find((v) => v.vehicle_type === params.vehicleType)
+      : undefined) ||
+    (existingUser.active_plate
+      ? allUserVehs.find((v) => v.plate.toUpperCase() === existingUser.active_plate.toUpperCase())
+      : undefined) ||
+    allUserVehs[0] ||
+    (await getVehiculoByDriverUid(params.uid, params.plate || existingUser.active_plate));
+
+  const vehType = resolveVehicleType({
+    vehicleType: params.vehicleType || existingVeh?.vehicle_type,
+    motoBrand: existingVeh?.moto_brand,
+    motoModel: existingVeh?.moto_model,
+    motoColor: existingVeh?.moto_color,
+    plate: existingVeh?.plate || cleanParamPlate,
+  });
+  const uploadedPaths = await uploadKycPhotosToBucket(
+    params.uid,
+    {
+      [params.docType]: params.imageDataUrl,
+    },
+    vehType
+  );
   const newPath = uploadedPaths[params.docType];
   if (!newPath) {
     throw new Error('No se pudo subir la nueva fotografía al bucket kyc-documentos.');
   }
+
+  const isPrimaryOrSingleVeh =
+    !existingVeh ||
+    allUserVehs.length <= 1 ||
+    existingVeh.plate.toUpperCase() === (existingUser.active_plate || '').trim().toUpperCase();
 
   const finalFotoPerfilPath =
     params.docType === 'profile_live' ? newPath : existingUser.foto_perfil_path || '';
@@ -3083,7 +3610,7 @@ export async function replaceUserKycDocument(params: {
       ? newPath
       : existingVeh?.selfie_con_cedula_path || existingUser.selfie_con_cedula_path || '';
   const finalPlatePhotoPath =
-    params.docType === 'plate_photo'
+    params.docType === 'plate_photo' && isPrimaryOrSingleVeh
       ? newPath
       : existingVeh?.plate_photo_path || existingUser.plate_photo_path || '';
 
@@ -3234,29 +3761,44 @@ export async function replaceUserKycDocument(params: {
     if (!allowWorkAfterPhoto) {
       baseVehUpdate.is_available = false;
     }
-    if (col && col !== 'plate_photo_path') {
+    if (col && col !== 'plate_photo_path' && col !== 'foto_vehiculo_path') {
       baseVehUpdate[col] = newPath;
     }
 
     const isDriverLicenseDoc = params.docType === 'driver_license';
+    const isVehiclePhotoDoc = params.docType === 'vehicle_photo';
     const nextLicenseUrl = isDriverLicenseDoc ? await createLicenseSignedUrl(newPath) : null;
     const nextLicenseExpiry = isDriverLicenseDoc
       ? normalizeLicenseExpiryDate(params.licenseExpiry) ??
         normalizeLicenseExpiryDate(existingVeh.licencia_vencimiento) ??
-        vehiculoLicenseMetaFallbackMap.get(existingVeh.plate)?.licenciaVencimiento ??
+        vehiculoDossierMetaFallbackMap.get(existingVeh.plate)?.licenciaVencimiento ??
         null
-      : null;
-    if (isDriverLicenseDoc) {
-      vehiculoLicenseMetaFallbackMap.set(existingVeh.plate, {
-        licenciaConduccionUrl: nextLicenseUrl || undefined,
-        licenciaVencimiento: nextLicenseExpiry,
-      });
-    }
+      : normalizeLicenseExpiryDate(existingVeh.licencia_vencimiento) ?? null;
+    const nextSoatExpiry =
+      normalizeLicenseExpiryDate(params.soatVencimiento) ??
+      normalizeLicenseExpiryDate(existingVeh.soat_vencimiento) ??
+      vehiculoDossierMetaFallbackMap.get(existingVeh.plate)?.soatVencimiento ??
+      null;
+    const nextTecnoExpiry =
+      normalizeLicenseExpiryDate(params.tecnomecanicaVencimiento) ??
+      normalizeLicenseExpiryDate(existingVeh.tecnomecanica_vencimiento) ??
+      vehiculoDossierMetaFallbackMap.get(existingVeh.plate)?.tecnomecanicaVencimiento ??
+      null;
+
+    setVehiculoDossierMetaFallback(existingVeh.plate, {
+      ...(isDriverLicenseDoc ? { licenciaConduccionUrl: nextLicenseUrl || undefined, licenciaVencimiento: nextLicenseExpiry } : {}),
+      ...(params.soatVencimiento !== undefined ? { soatVencimiento: nextSoatExpiry } : {}),
+      ...(params.tecnomecanicaVencimiento !== undefined ? { tecnomecanicaVencimiento: nextTecnoExpiry } : {}),
+      ...(isVehiclePhotoDoc ? { fotoVehiculoPath: newPath } : {}),
+    });
 
     let includeVehDocCols = true;
     let includeVehPlatePhotoCol = col === 'plate_photo_path';
     let includeVehProvCol = wasApprovedOrRejected;
     let includeVehLicenseCols = isDriverLicenseDoc && vehiculosLicenseColsSupported;
+    let includeVehDossierCols =
+      vehiculosDossierColsSupported &&
+      (isVehiclePhotoDoc || params.soatVencimiento !== undefined || params.tecnomecanicaVencimiento !== undefined);
     const attemptVehUpdate = async () => {
       const payload: Record<string, unknown> = { ...baseVehUpdate };
       if (includeVehDocCols) {
@@ -3275,17 +3817,30 @@ export async function replaceUserKycDocument(params: {
           payload.licencia_vencimiento = nextLicenseExpiry;
         }
       }
+      if (includeVehDossierCols) {
+        if (isVehiclePhotoDoc) payload.foto_vehiculo_path = newPath;
+        if (params.soatVencimiento !== undefined) payload.soat_vencimiento = nextSoatExpiry;
+        if (params.tecnomecanicaVencimiento !== undefined) {
+          payload.tecnomecanica_vencimiento = nextTecnoExpiry;
+        }
+      }
       return sb
         .from('vehiculos_documentos')
         .update(payload)
         .eq('plate', existingVeh.plate)
+        .eq('driver_uid', params.uid)
         .select(VEHICULOS_CORE_COLS)
         .single();
     };
 
     let vehRes = await attemptVehUpdate();
-    for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
+    for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
       let handled = false;
+      if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
+        includeVehDossierCols = false;
+        vehiculosDossierColsSupported = false;
+        handled = true;
+      }
       if (isMissingLicenseExtraColError(vehRes.error) && includeVehLicenseCols) {
         includeVehLicenseCols = false;
         vehiculosLicenseColsSupported = false;
@@ -3309,6 +3864,9 @@ export async function replaceUserKycDocument(params: {
     if (!vehRes.error && vehRes.data) {
       updatedVeh = {
         ...(vehRes.data as VehiculoRow),
+        ...(isVehiclePhotoDoc ? { foto_vehiculo_path: newPath } : {}),
+        ...(nextSoatExpiry ? { soat_vencimiento: nextSoatExpiry } : {}),
+        ...(nextTecnoExpiry ? { tecnomecanica_vencimiento: nextTecnoExpiry } : {}),
         ...(isDriverLicenseDoc
           ? {
               licencia_conduccion_url: nextLicenseUrl,
@@ -3321,6 +3879,10 @@ export async function replaceUserKycDocument(params: {
 
   const allSigned = await listUserKycSignedUrlsFull(params.uid);
   const signedUrl = allSigned.photos[params.docType] || '';
+  const allAfterVehs =
+    String(existingUser.role || '').trim().toLowerCase() === 'passenger'
+      ? []
+      : await listVehiculosByDriverUid(params.uid).catch(() => []);
 
   const savedUserRow: UsuarioRow = {
     ...(userRes.data as UsuarioRow),
@@ -3338,9 +3900,10 @@ export async function replaceUserKycDocument(params: {
     docType: params.docType,
     signedUrl,
     photos: allSigned.photos,
+    vehicles: allSigned.vehicles,
     reviewUpdatedFlag,
     pendingReviewDocs: nextPendingReviewDocs,
-    application: buildKycApplicationView(savedUserRow, updatedVeh),
+    application: buildKycApplicationView(savedUserRow, updatedVeh, undefined, allAfterVehs),
   };
 }
 
@@ -3424,6 +3987,8 @@ export async function adminApproveUserKycPhoto(params: {
   targetUid: string;
   docType?: KycDocType | null;
   storagePath?: string | null;
+  vehicleType?: VehicleType | null;
+  plate?: string | null;
   reviewerUid: string;
   reviewerEmail: string;
   reviewerRole: string;
@@ -3453,7 +4018,24 @@ export async function adminApproveUserKycPhoto(params: {
     effectiveDocType = resolveDocTypeFromFileName(fileName);
   }
 
-  const existingVeh = await getVehiculoByDriverUid(params.targetUid, existingUser.active_plate);
+  const pathFolder = requestedPath ? getPathVehicleFolder(requestedPath, params.targetUid) : null;
+  const allUserVehs =
+    String(existingUser.role || '').trim().toLowerCase() === 'passenger'
+      ? []
+      : await listVehiculosByDriverUid(params.targetUid).catch(() => []);
+  const cleanParamPlate = (params.plate || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const existingVeh =
+    (cleanParamPlate
+      ? allUserVehs.find((v) => v.plate.toUpperCase() === cleanParamPlate)
+      : undefined) ||
+    (pathFolder ? allUserVehs.find((v) => v.vehicle_type === pathFolder) : undefined) ||
+    (params.vehicleType ? allUserVehs.find((v) => v.vehicle_type === params.vehicleType) : undefined) ||
+    (existingUser.active_plate
+      ? allUserVehs.find((v) => v.plate.toUpperCase() === existingUser.active_plate.toUpperCase())
+      : undefined) ||
+    allUserVehs[0] ||
+    (await getVehiculoByDriverUid(params.targetUid, params.plate || existingUser.active_plate));
+
   const { submittedDocs, missingDocs } = computeDocLists(
     existingUser.role,
     existingUser.foto_perfil_path,
@@ -3581,6 +4163,7 @@ export async function adminApproveUserKycPhoto(params: {
         .from('vehiculos_documentos')
         .update(payload)
         .eq('plate', existingVeh.plate)
+        .eq('driver_uid', params.targetUid)
         .select(VEHICULOS_CORE_COLS)
         .maybeSingle();
     };
@@ -3622,7 +4205,12 @@ export async function adminApproveUserKycPhoto(params: {
     mensaje: notifMessage,
   }).catch(() => undefined);
 
-  const fullAfter = await listUserKycSignedUrlsFull(params.targetUid);
+  const [fullAfter, allAfterVehs] = await Promise.all([
+    listUserKycSignedUrlsFull(params.targetUid),
+    String(existingUser.role || '').trim().toLowerCase() === 'passenger'
+      ? Promise.resolve([] as VehiculoRow[])
+      : listVehiculosByDriverUid(params.targetUid).catch(() => []),
+  ]);
   const nextProvisional = allPhotosReviewed ? null : resolveUsuarioProvisionalUntil(existingUser);
   const savedUserRow: UsuarioRow = {
     ...(userRes.data as UsuarioRow),
@@ -3637,8 +4225,9 @@ export async function adminApproveUserKycPhoto(params: {
     docType: effectiveDocType,
     photos: fullAfter.photos,
     storageFiles: fullAfter.storageFiles,
+    vehicles: fullAfter.vehicles,
     pendingReviewDocs: remainingPendingReview,
-    application: buildKycApplicationView(savedUserRow, updatedVeh),
+    application: buildKycApplicationView(savedUserRow, updatedVeh, undefined, allAfterVehs),
   };
 }
 
@@ -3646,6 +4235,8 @@ export async function adminDeleteUserKycPhoto(params: {
   targetUid: string;
   docType?: KycDocType | null;
   storagePath?: string | null;
+  vehicleType?: VehicleType | null;
+  plate?: string | null;
   reason?: string;
   reviewerUid: string;
   reviewerEmail: string;
@@ -3664,8 +4255,6 @@ export async function adminDeleteUserKycPhoto(params: {
     (err as Error & { statusCode?: number }).statusCode = 404;
     throw err;
   }
-
-  const existingVeh = await getVehiculoByDriverUid(params.targetUid, existingUser.active_plate);
 
   let effectiveDocType: KycDocType | null =
     params.docType && (ALL_KYC_DOC_TYPES as readonly string[]).includes(params.docType)
@@ -3695,36 +4284,102 @@ export async function adminDeleteUserKycPhoto(params: {
     throw err;
   }
 
+  const pathFolder = requestedPath ? getPathVehicleFolder(requestedPath, params.targetUid) : null;
+  const allUserVehs =
+    String(existingUser.role || '').trim().toLowerCase() === 'passenger'
+      ? []
+      : await listVehiculosByDriverUid(params.targetUid).catch(() => []);
+  const cleanParamPlate = (params.plate || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const existingVeh =
+    (cleanParamPlate
+      ? allUserVehs.find((v) => v.plate.toUpperCase() === cleanParamPlate)
+      : undefined) ||
+    (pathFolder ? allUserVehs.find((v) => v.vehicle_type === pathFolder) : undefined) ||
+    (params.vehicleType ? allUserVehs.find((v) => v.vehicle_type === params.vehicleType) : undefined) ||
+    (existingUser.active_plate
+      ? allUserVehs.find((v) => v.plate.toUpperCase() === existingUser.active_plate.toUpperCase())
+      : undefined) ||
+    allUserVehs[0] ||
+    (await getVehiculoByDriverUid(params.targetUid, params.plate || existingUser.active_plate));
+
+  const targetVehType: VehicleType | null =
+    pathFolder ||
+    params.vehicleType ||
+    (existingVeh
+      ? resolveVehicleType({
+          vehicleType: existingVeh.vehicle_type,
+          motoBrand: existingVeh.moto_brand,
+          motoModel: existingVeh.moto_model,
+          motoColor: existingVeh.moto_color,
+          plate: existingVeh.plate,
+        })
+      : null);
+
+  const isVehSpecificDoc = Boolean(
+    effectiveDocType && VEHICLE_SPECIFIC_DOC_TYPES.includes(effectiveDocType)
+  );
+  const isSingleOrActiveVeh =
+    !existingVeh ||
+    allUserVehs.length <= 1 ||
+    existingVeh.plate.toUpperCase() === (existingUser.active_plate || '').trim().toUpperCase();
+
   const pathsToRemove = new Set<string>();
   if (requestedPath) {
     pathsToRemove.add(requestedPath);
   }
 
-  const { data: listedFiles } = await sb.storage
-    .from(KYC_BUCKET_NAME)
-    .list(params.targetUid, { limit: 100 });
-  if (Array.isArray(listedFiles)) {
-    for (const fileObj of listedFiles) {
-      const fileName = String(fileObj.name || '').trim();
-      if (!fileName || fileName === '.emptyFolderPlaceholder' || fileName.startsWith('.')) continue;
-      const fullPath = `${params.targetUid}/${fileName}`;
-      if (requestedPath && fullPath === requestedPath) {
-        pathsToRemove.add(fullPath);
-      } else if (effectiveDocType && resolveDocTypeFromFileName(fileName) === effectiveDocType) {
-        pathsToRemove.add(fullPath);
+  // If targeting a vehicle-specific doc with a known vehicle folder, scan ONLY that vehicle subfolder (plus root legacy ONLY if single vehicle)
+  if (targetVehType) {
+    const { data: subListed } = await sb.storage
+      .from(KYC_BUCKET_NAME)
+      .list(`${params.targetUid}/${targetVehType}`, { limit: 100 });
+    if (Array.isArray(subListed)) {
+      for (const fileObj of subListed) {
+        const fileName = String(fileObj.name || '').trim();
+        if (!fileName || fileName === '.emptyFolderPlaceholder' || fileName.startsWith('.')) continue;
+        const fullPath = `${params.targetUid}/${targetVehType}/${fileName}`;
+        if (requestedPath && fullPath === requestedPath) {
+          pathsToRemove.add(fullPath);
+        } else if (effectiveDocType && resolveDocTypeFromFileName(fileName) === effectiveDocType) {
+          pathsToRemove.add(fullPath);
+        }
+      }
+    }
+  }
+
+  if (!isVehSpecificDoc || !targetVehType || allUserVehs.length <= 1) {
+    const { data: listedFiles } = await sb.storage
+      .from(KYC_BUCKET_NAME)
+      .list(params.targetUid, { limit: 100 });
+    if (Array.isArray(listedFiles)) {
+      for (const fileObj of listedFiles) {
+        const fileName = String(fileObj.name || '').trim();
+        if (!fileName || fileName === '.emptyFolderPlaceholder' || fileName.startsWith('.')) continue;
+        if (!fileObj.id && !fileObj.metadata) continue;
+        const fullPath = `${params.targetUid}/${fileName}`;
+        if (requestedPath && fullPath === requestedPath) {
+          pathsToRemove.add(fullPath);
+        } else if (effectiveDocType && resolveDocTypeFromFileName(fileName) === effectiveDocType) {
+          pathsToRemove.add(fullPath);
+        }
       }
     }
   }
 
   const addIfOwnedPath = (p?: string | null) => {
-    if (p && p.startsWith(`${params.targetUid}/`)) {
-      pathsToRemove.add(p);
+    if (!p || !p.startsWith(`${params.targetUid}/`)) return;
+    if (isVehSpecificDoc && targetVehType) {
+      const pf = getPathVehicleFolder(p, params.targetUid);
+      if (pf && pf !== targetVehType) return;
     }
+    pathsToRemove.add(p);
   };
   if (effectiveDocType === 'profile_live') addIfOwnedPath(existingUser.foto_perfil_path);
   if (effectiveDocType === 'cedula_front') addIfOwnedPath(existingUser.cedula_frente_path);
   if (effectiveDocType === 'selfie_with_id') addIfOwnedPath(existingUser.selfie_con_cedula_path);
-  if (effectiveDocType === 'plate_photo') addIfOwnedPath(existingUser.plate_photo_path);
+  if (effectiveDocType === 'plate_photo' && isSingleOrActiveVeh) {
+    addIfOwnedPath(existingUser.plate_photo_path);
+  }
   if (effectiveDocType && existingVeh && DOC_PATH_COLUMN[effectiveDocType]) {
     const col = DOC_PATH_COLUMN[effectiveDocType]!;
     const vPath = existingVeh[col];
@@ -3751,9 +4406,9 @@ export async function adminDeleteUserKycPhoto(params: {
       ? ''
       : existingVeh?.selfie_con_cedula_path || existingUser.selfie_con_cedula_path || '';
   const finalPlatePhotoPath =
-    effectiveDocType === 'plate_photo'
+    effectiveDocType === 'plate_photo' && isSingleOrActiveVeh
       ? ''
-      : existingVeh?.plate_photo_path || existingUser.plate_photo_path || '';
+      : existingUser.plate_photo_path || existingVeh?.plate_photo_path || '';
 
   userExtraPathFallbackMap.set(params.targetUid, {
     cedulaFrentePath: finalCedulaFrentePath,
@@ -3761,7 +4416,7 @@ export async function adminDeleteUserKycPhoto(params: {
     platePhotoPath: finalPlatePhotoPath,
   });
 
-  if (effectiveDocType) {
+  if (effectiveDocType && (!isVehSpecificDoc || isSingleOrActiveVeh)) {
     const existingFallbackDocs = (userStorageDocFallbackMap.get(params.targetUid) || []).filter(
       (d) => d !== effectiveDocType
     );
@@ -3769,6 +4424,9 @@ export async function adminDeleteUserKycPhoto(params: {
   }
 
   const vehCol = effectiveDocType ? DOC_PATH_COLUMN[effectiveDocType] : undefined;
+  if (existingVeh && effectiveDocType === 'vehicle_photo') {
+    setVehiculoDossierMetaFallback(existingVeh.plate, { fotoVehiculoPath: '' });
+  }
   const updatedVehPaths: Partial<VehiculoRow> | null = existingVeh
     ? {
         ...existingVeh,
@@ -3812,7 +4470,6 @@ export async function adminDeleteUserKycPhoto(params: {
   let notifMessage = '';
 
   if (graceEval.hasCriticalCedulaMissing) {
-    // Excepción 1 (Prioridad crítica: Cédula o Selfie con cédula)
     nextProvisional = null;
     rejectionReasonText = cleanCustomReason
       ? `${BLOCK_ALERT_CEDULA}. Motivo: ${cleanCustomReason}`
@@ -3822,7 +4479,6 @@ export async function adminDeleteUserKycPhoto(params: {
       ? `${BLOCK_ALERT_CEDULA}. Motivo: ${cleanCustomReason}. Vuelve a tomar tu cédula con la cámara en vivo desde "Ver mis documentos".`
       : `${BLOCK_ALERT_CEDULA}. Vuelve a tomar tu cédula con la cámara en vivo desde "Ver mis documentos".`;
   } else if (graceEval.hasExcessivePendingDocs) {
-    // Excepción 2 (Acumulación de documentos: 3 o más fotos pendientes)
     nextProvisional = null;
     rejectionReasonText = cleanCustomReason
       ? `${BLOCK_ALERT_MULTIPLE_DOCS}. Motivo: ${cleanCustomReason}`
@@ -3832,8 +4488,6 @@ export async function adminDeleteUserKycPhoto(params: {
       ? `${BLOCK_ALERT_MULTIPLE_DOCS}. Motivo: ${cleanCustomReason}. Debes actualizar tus documentos pendientes para volver a operar.`
       : `${BLOCK_ALERT_MULTIPLE_DOCS}. Debes actualizar tus documentos pendientes para volver a operar.`;
   } else {
-    // Cuándo sí aplica el plazo de 2 días (48 horas):
-    // Únicamente cuando sean 1 o 2 documentos pendientes/rechazados y ninguno de ellos sea la Cédula
     const deadlineMs = Date.now() + 48 * 3600 * 1000;
     nextProvisional = new Date(deadlineMs).toISOString();
     const formattedDeadline = formatProvisionalDateEs(nextProvisional);
@@ -3942,12 +4596,13 @@ export async function adminDeleteUserKycPhoto(params: {
       is_available: nextProvisional ? Boolean(existingVeh.is_available) : false,
       updated_at: nowIso,
     };
-    if (vehCol && vehCol !== 'plate_photo_path') {
+    if (vehCol && vehCol !== 'plate_photo_path' && vehCol !== 'foto_vehiculo_path') {
       baseVehUpdate[vehCol] = '';
     }
 
     let includeVehDocCols = true;
     let includeVehPlatePhotoCol = vehCol === 'plate_photo_path';
+    let includeVehFotoVehCol = vehCol === 'foto_vehiculo_path' && vehiculosDossierColsSupported;
     let includeVehProvCol = true;
     const attemptVehUpdate = async () => {
       const payload: Record<string, unknown> = { ...baseVehUpdate };
@@ -3958,6 +4613,9 @@ export async function adminDeleteUserKycPhoto(params: {
       if (includeVehPlatePhotoCol) {
         payload.plate_photo_path = '';
       }
+      if (includeVehFotoVehCol) {
+        payload.foto_vehiculo_path = '';
+      }
       if (includeVehProvCol) {
         payload.permiso_provisional_hasta = nextProvisional;
       }
@@ -3965,13 +4623,19 @@ export async function adminDeleteUserKycPhoto(params: {
         .from('vehiculos_documentos')
         .update(payload)
         .eq('plate', existingVeh.plate)
+        .eq('driver_uid', params.targetUid)
         .select(VEHICULOS_CORE_COLS)
         .maybeSingle();
     };
 
     let vehRes = await attemptVehUpdate();
-    for (let retry = 0; retry < 4 && vehRes.error; retry += 1) {
+    for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
       let handled = false;
+      if (isMissingDossierExtraColError(vehRes.error) && includeVehFotoVehCol) {
+        includeVehFotoVehCol = false;
+        vehiculosDossierColsSupported = false;
+        handled = true;
+      }
       if (isMissingDocArrayColumnError(vehRes.error) && includeVehDocCols) {
         includeVehDocCols = false;
         handled = true;
@@ -3992,7 +4656,6 @@ export async function adminDeleteUserKycPhoto(params: {
     }
   }
 
-  // Send notification to the user so they know the decision and retake the photo
   await createNotification({
     destinatarioUid: params.targetUid,
     remitenteUid: params.reviewerUid,
@@ -4001,7 +4664,12 @@ export async function adminDeleteUserKycPhoto(params: {
     mensaje: notifMessage,
   }).catch(() => undefined);
 
-  const fullAfter = await listUserKycSignedUrlsFull(params.targetUid);
+  const [fullAfter, allAfterVehs] = await Promise.all([
+    listUserKycSignedUrlsFull(params.targetUid),
+    String(existingUser.role || '').trim().toLowerCase() === 'passenger'
+      ? Promise.resolve([] as VehiculoRow[])
+      : listVehiculosByDriverUid(params.targetUid).catch(() => []),
+  ]);
   const savedUserRow: UsuarioRow = {
     ...(userRes.data as UsuarioRow),
     foto_perfil_path: finalFotoPerfilPath,
@@ -4019,8 +4687,9 @@ export async function adminDeleteUserKycPhoto(params: {
     docType: effectiveDocType,
     photos: fullAfter.photos,
     storageFiles: fullAfter.storageFiles,
+    vehicles: fullAfter.vehicles,
     pendingReviewDocs: remainingPendingReview,
-    application: buildKycApplicationView(savedUserRow, updatedVeh),
+    application: buildKycApplicationView(savedUserRow, updatedVeh, undefined, allAfterVehs),
   };
 }
 
@@ -4032,10 +4701,15 @@ export async function adminUpdateUserAndPhotos(params: {
   city?: string;
   emergencyContactName?: string;
   emergencyContactPhone?: string;
+  originalPlate?: string;
   plate?: string;
+  vehicleType?: VehicleType;
   motoBrand?: string;
   motoModel?: string;
   motoColor?: string;
+  soatVencimiento?: string | null;
+  tecnomecanicaVencimiento?: string | null;
+  licenciaVencimiento?: string | null;
   photos?: Partial<Record<KycDocType, string>>;
   deleteDocTypes?: KycDocType[];
   reviewerUid: string;
@@ -4056,7 +4730,11 @@ export async function adminUpdateUserAndPhotos(params: {
     throw err;
   }
 
-  const existingVeh = await getVehiculoByDriverUid(params.targetUid, existingUser.active_plate);
+  const cleanOrigPlate = (params.originalPlate || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const existingVeh = await getVehiculoByDriverUid(
+    params.targetUid,
+    cleanOrigPlate || existingUser.active_plate
+  );
 
   const normalizedPlateInput =
     typeof params.plate === 'string'
@@ -4076,6 +4754,14 @@ export async function adminUpdateUserAndPhotos(params: {
     }
   }
 
+  const vehType = resolveVehicleType({
+    vehicleType: params.vehicleType || existingVeh?.vehicle_type,
+    motoBrand: params.motoBrand ?? existingVeh?.moto_brand,
+    motoModel: params.motoModel ?? existingVeh?.moto_model,
+    motoColor: params.motoColor ?? existingVeh?.moto_color,
+    plate: resolvedPlate || existingVeh?.plate,
+  });
+
   const deleteSet = new Set<KycDocType>(
     Array.isArray(params.deleteDocTypes)
       ? params.deleteDocTypes.filter((d): d is KycDocType =>
@@ -4084,20 +4770,28 @@ export async function adminUpdateUserAndPhotos(params: {
       : []
   );
 
-  // 1. Remove any photos marked for deletion from Storage
+  // 1. Remove any photos marked for deletion from Storage (root + this vehicle folder)
   if (deleteSet.size > 0) {
     const pathsToRemove = new Set<string>();
-    const { data: listedFiles } = await sb.storage
-      .from(KYC_BUCKET_NAME)
-      .list(params.targetUid, { limit: 100 });
-    if (Array.isArray(listedFiles)) {
-      for (const fileObj of listedFiles) {
-        const fileName = String(fileObj.name || '').trim();
-        if (!fileName || fileName === '.emptyFolderPlaceholder' || fileName.startsWith('.')) continue;
-        const resolvedDoc = resolveDocTypeFromFileName(fileName);
-        if (resolvedDoc && deleteSet.has(resolvedDoc)) {
-          pathsToRemove.add(`${params.targetUid}/${fileName}`);
-        }
+    const [rootListRes, subListRes] = await Promise.all([
+      sb.storage.from(KYC_BUCKET_NAME).list(params.targetUid, { limit: 100 }),
+      sb.storage.from(KYC_BUCKET_NAME).list(`${params.targetUid}/${vehType}`, { limit: 100 }).catch(() => ({ data: [] })),
+    ]);
+    for (const fileObj of (rootListRes.data || []) as Array<{ name?: string; id?: unknown; metadata?: unknown }>) {
+      const fileName = String(fileObj.name || '').trim();
+      if (!fileName || fileName === '.emptyFolderPlaceholder' || fileName.startsWith('.')) continue;
+      if (!fileObj.id && !fileObj.metadata) continue;
+      const resolvedDoc = resolveDocTypeFromFileName(fileName);
+      if (resolvedDoc && deleteSet.has(resolvedDoc)) {
+        pathsToRemove.add(`${params.targetUid}/${fileName}`);
+      }
+    }
+    for (const fileObj of ((subListRes as { data?: Array<{ name?: string }> }).data || [])) {
+      const fileName = String(fileObj.name || '').trim();
+      if (!fileName || fileName === '.emptyFolderPlaceholder' || fileName.startsWith('.')) continue;
+      const resolvedDoc = resolveDocTypeFromFileName(fileName);
+      if (resolvedDoc && deleteSet.has(resolvedDoc)) {
+        pathsToRemove.add(`${params.targetUid}/${vehType}/${fileName}`);
       }
     }
     const addIfOwnedPath = (p?: string | null) => {
@@ -4126,7 +4820,6 @@ export async function adminUpdateUserAndPhotos(params: {
     }
   }
 
-  const vehType = existingVeh?.vehicle_type || 'moto';
   const uploadedPaths = params.photos
     ? await uploadKycPhotosToBucket(params.targetUid, params.photos, vehType)
     : {};
@@ -4158,6 +4851,10 @@ export async function adminUpdateUserAndPhotos(params: {
     'property_card',
     existingVeh?.tarjeta_propiedad_path
   );
+  const finalFotoVehiculoPath = resolveDocPath(
+    'vehicle_photo',
+    existingVeh?.foto_vehiculo_path
+  );
 
   userExtraPathFallbackMap.set(params.targetUid, {
     cedulaFrentePath: finalCedulaFrentePath,
@@ -4178,6 +4875,7 @@ export async function adminUpdateUserAndPhotos(params: {
     tarjeta_propiedad_path: finalPropertyCardPath,
     selfie_con_cedula_path: finalSelfieWithIdPath,
     plate_photo_path: finalPlatePhotoPath,
+    foto_vehiculo_path: finalFotoVehiculoPath,
   };
 
   const existingSubmittedFiltered = Array.isArray(existingUser.documentos_subidos)
@@ -4233,6 +4931,11 @@ export async function adminUpdateUserAndPhotos(params: {
 
   const nowIso = new Date().toISOString();
 
+  const shouldUpdateActivePlate =
+    !existingVeh ||
+    existingVeh.plate.toUpperCase() === (existingUser.active_plate || '').trim().toUpperCase() ||
+    !existingUser.active_plate;
+
   const baseUserUpdate: Record<string, unknown> = {
     full_name: nextFullName,
     phone: nextPhone,
@@ -4240,7 +4943,7 @@ export async function adminUpdateUserAndPhotos(params: {
     city: nextCity,
     emergency_contact_name: nextEmergName,
     emergency_contact_phone: nextEmergPhone,
-    active_plate: resolvedPlate,
+    active_plate: shouldUpdateActivePlate ? resolvedPlate : existingUser.active_plate,
     foto_perfil_path: finalFotoPerfilPath,
     reviewed_by: params.reviewerEmail,
     reviewed_at: nowIso,
@@ -4301,12 +5004,44 @@ export async function adminUpdateUserAndPhotos(params: {
       ? params.motoColor.trim().slice(0, 40)
       : existingVeh?.moto_color || '';
 
+  const resolvedSoatVenc =
+    params.soatVencimiento !== undefined
+      ? normalizeLicenseExpiryDate(params.soatVencimiento)
+      : normalizeLicenseExpiryDate(existingVeh?.soat_vencimiento) ??
+        vehiculoDossierMetaFallbackMap.get(existingVeh?.plate || '')?.soatVencimiento ??
+        null;
+  const resolvedTecnoVenc =
+    params.tecnomecanicaVencimiento !== undefined
+      ? normalizeLicenseExpiryDate(params.tecnomecanicaVencimiento)
+      : normalizeLicenseExpiryDate(existingVeh?.tecnomecanica_vencimiento) ??
+        vehiculoDossierMetaFallbackMap.get(existingVeh?.plate || '')?.tecnomecanicaVencimiento ??
+        null;
+  const resolvedLicVenc =
+    params.licenciaVencimiento !== undefined
+      ? normalizeLicenseExpiryDate(params.licenciaVencimiento)
+      : normalizeLicenseExpiryDate(existingVeh?.licencia_vencimiento) ??
+        vehiculoDossierMetaFallbackMap.get(existingVeh?.plate || '')?.licenciaVencimiento ??
+        null;
+
   let updatedVeh: VehiculoRow | null = existingVeh;
   const hasVehicleData = Boolean(existingVeh || resolvedPlate);
   if (hasVehicleData) {
-    const { plate_photo_path: platePhotoPathVal, ...coreVehPaths } = vehPathFields;
+    const {
+      plate_photo_path: platePhotoPathVal,
+      foto_vehiculo_path: fotoVehiculoPathVal,
+      ...coreVehPaths
+    } = vehPathFields;
+    const targetVehPlate = resolvedPlate || existingVeh?.plate || '';
+    if (targetVehPlate) {
+      vehiculoTypeFallbackMap.set(targetVehPlate, vehType);
+      setVehiculoDossierMetaFallback(targetVehPlate, {
+        soatVencimiento: resolvedSoatVenc,
+        tecnomecanicaVencimiento: resolvedTecnoVenc,
+        licenciaVencimiento: resolvedLicVenc,
+        fotoVehiculoPath: fotoVehiculoPathVal,
+      });
+    }
     if (existingVeh) {
-      const targetVehPlate = resolvedPlate || existingVeh.plate;
       const baseVehUpdate: Record<string, unknown> = {
         plate: targetVehPlate,
         driver_name: nextFullName,
@@ -4319,14 +5054,28 @@ export async function adminUpdateUserAndPhotos(params: {
       };
       let includeVehDocCols = true;
       let includeVehPlatePhotoCol = true;
+      let includeVehDossierCols = vehiculosDossierColsSupported;
+      let includeVehLicCols = vehiculosLicenseColsSupported && params.licenciaVencimiento !== undefined;
+      let includeVehTypeCol = params.vehicleType !== undefined;
       const attemptVehUpdate = async () => {
         const payload: Record<string, unknown> = { ...baseVehUpdate };
+        if (includeVehTypeCol) {
+          payload.vehicle_type = vehType;
+        }
         if (includeVehDocCols) {
           payload.documentos_subidos = submittedDocs;
           payload.documentos_pendientes = missingDocs;
         }
         if (includeVehPlatePhotoCol) {
           payload.plate_photo_path = platePhotoPathVal;
+        }
+        if (includeVehDossierCols) {
+          payload.foto_vehiculo_path = fotoVehiculoPathVal;
+          payload.soat_vencimiento = resolvedSoatVenc;
+          payload.tecnomecanica_vencimiento = resolvedTecnoVenc;
+        }
+        if (includeVehLicCols) {
+          payload.licencia_vencimiento = resolvedLicVenc;
         }
         return sb
           .from('vehiculos_documentos')
@@ -4338,8 +5087,22 @@ export async function adminUpdateUserAndPhotos(params: {
       };
 
       let vehRes = await attemptVehUpdate();
-      for (let retry = 0; retry < 3 && vehRes.error; retry += 1) {
+      for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
         let handled = false;
+        if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
+          includeVehDossierCols = false;
+          vehiculosDossierColsSupported = false;
+          handled = true;
+        }
+        if (isMissingLicenseExtraColError(vehRes.error) && includeVehLicCols) {
+          includeVehLicCols = false;
+          vehiculosLicenseColsSupported = false;
+          handled = true;
+        }
+        if (isMissingVehiculoExtendedColError(vehRes.error) && includeVehTypeCol) {
+          includeVehTypeCol = false;
+          handled = true;
+        }
         if (isMissingDocArrayColumnError(vehRes.error) && includeVehDocCols) {
           includeVehDocCols = false;
           handled = true;
@@ -4355,7 +5118,12 @@ export async function adminUpdateUserAndPhotos(params: {
       if (vehRes.data) {
         updatedVeh = {
           ...(vehRes.data as VehiculoRow),
+          vehicle_type: vehType,
           plate_photo_path: platePhotoPathVal,
+          foto_vehiculo_path: fotoVehiculoPathVal,
+          soat_vencimiento: resolvedSoatVenc,
+          tecnomecanica_vencimiento: resolvedTecnoVenc,
+          licencia_vencimiento: resolvedLicVenc,
           documentos_subidos: submittedDocs,
           documentos_pendientes: missingDocs,
         };
@@ -4389,8 +5157,11 @@ export async function adminUpdateUserAndPhotos(params: {
       };
       let includeVehDocCols = true;
       let includeVehPlatePhotoCol = true;
+      let includeVehDossierCols = vehiculosDossierColsSupported;
+      let includeVehTypeCol = true;
       const attemptVehInsert = async () => {
         const payload: Record<string, unknown> = { ...baseVehInsert };
+        if (includeVehTypeCol) payload.vehicle_type = vehType;
         if (includeVehDocCols) {
           payload.documentos_subidos = submittedDocs;
           payload.documentos_pendientes = missingDocs;
@@ -4398,11 +5169,25 @@ export async function adminUpdateUserAndPhotos(params: {
         if (includeVehPlatePhotoCol) {
           payload.plate_photo_path = platePhotoPathVal;
         }
+        if (includeVehDossierCols) {
+          payload.foto_vehiculo_path = fotoVehiculoPathVal;
+          if (resolvedSoatVenc) payload.soat_vencimiento = resolvedSoatVenc;
+          if (resolvedTecnoVenc) payload.tecnomecanica_vencimiento = resolvedTecnoVenc;
+        }
         return sb.from('vehiculos_documentos').upsert(payload, { onConflict: 'plate' }).select(VEHICULOS_CORE_COLS).single();
       };
       let vehRes = await attemptVehInsert();
-      for (let retry = 0; retry < 3 && vehRes.error; retry += 1) {
+      for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
         let handled = false;
+        if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
+          includeVehDossierCols = false;
+          vehiculosDossierColsSupported = false;
+          handled = true;
+        }
+        if (isMissingVehiculoExtendedColError(vehRes.error) && includeVehTypeCol) {
+          includeVehTypeCol = false;
+          handled = true;
+        }
         if (isMissingDocArrayColumnError(vehRes.error) && includeVehDocCols) {
           includeVehDocCols = false;
           handled = true;
@@ -4418,7 +5203,11 @@ export async function adminUpdateUserAndPhotos(params: {
       if (vehRes.data) {
         updatedVeh = {
           ...(vehRes.data as VehiculoRow),
+          vehicle_type: vehType,
           plate_photo_path: platePhotoPathVal,
+          foto_vehiculo_path: fotoVehiculoPathVal,
+          soat_vencimiento: resolvedSoatVenc,
+          tecnomecanica_vencimiento: resolvedTecnoVenc,
           documentos_subidos: submittedDocs,
           documentos_pendientes: missingDocs,
         };
@@ -4426,7 +5215,6 @@ export async function adminUpdateUserAndPhotos(params: {
     }
   }
 
-  // Send automatic notification to user bell
   await createNotification({
     destinatarioUid: params.targetUid,
     remitenteUid: params.reviewerUid,
@@ -4435,7 +5223,12 @@ export async function adminUpdateUserAndPhotos(params: {
     mensaje: 'Tu información o documentos han sido actualizados por administración',
   }).catch(() => undefined);
 
-  const fullAfter = await listUserKycSignedUrlsFull(params.targetUid);
+  const [fullAfter, allAfterVehs] = await Promise.all([
+    listUserKycSignedUrlsFull(params.targetUid),
+    String(existingUser.role || '').trim().toLowerCase() === 'passenger'
+      ? Promise.resolve([] as VehiculoRow[])
+      : listVehiculosByDriverUid(params.targetUid).catch(() => []),
+  ]);
   const savedUserRow: UsuarioRow = {
     ...(userRes.data as UsuarioRow),
     cedula_frente_path: finalCedulaFrentePath,
@@ -4450,7 +5243,317 @@ export async function adminUpdateUserAndPhotos(params: {
   return {
     photos: fullAfter.photos,
     storageFiles: fullAfter.storageFiles,
-    application: buildKycApplicationView(savedUserRow, updatedVeh),
+    vehicles: fullAfter.vehicles,
+    application: buildKycApplicationView(savedUserRow, updatedVeh, undefined, allAfterVehs),
+  };
+}
+
+export async function adminUpdateVehicleDossier(params: {
+  targetUid: string;
+  originalPlate: string;
+  plate?: string;
+  vehicleType?: VehicleType;
+  motoBrand?: string;
+  motoModel?: string;
+  motoColor?: string;
+  soatVencimiento?: string | null;
+  tecnomecanicaVencimiento?: string | null;
+  licenciaVencimiento?: string | null;
+  photos?: Partial<Record<KycDocType, string>>;
+  deleteDocTypes?: KycDocType[];
+  reviewerUid: string;
+  reviewerEmail: string;
+  reviewerRole: string;
+}) {
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(params.targetUid)) {
+    const err = new Error('UID de usuario inválido.');
+    (err as Error & { statusCode?: number }).statusCode = 400;
+    throw err;
+  }
+
+  const sb = getSupabaseAdmin();
+  const existingUser = await getUsuarioByUid(params.targetUid);
+  if (!existingUser) {
+    const err = new Error('Usuario no encontrado en Supabase.');
+    (err as Error & { statusCode?: number }).statusCode = 404;
+    throw err;
+  }
+
+  if (String(existingUser.role || '').trim().toLowerCase() === 'passenger') {
+    const err = new Error('Este usuario tiene rol Pasajero únicamente y no posee expediente de vehículo.');
+    (err as Error & { statusCode?: number }).statusCode = 400;
+    throw err;
+  }
+
+  const cleanOrigPlate = (params.originalPlate || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+  if (!cleanOrigPlate) {
+    const err = new Error('Placa original requerida para actualizar el vehículo.');
+    (err as Error & { statusCode?: number }).statusCode = 400;
+    throw err;
+  }
+
+  const userVehicles = await listVehiculosByDriverUid(params.targetUid);
+  const targetVeh = userVehicles.find((v) => v.plate.toUpperCase() === cleanOrigPlate);
+  if (!targetVeh || targetVeh.driver_uid !== params.targetUid) {
+    const err = new Error(`Vehículo ${cleanOrigPlate} no encontrado para este conductor.`);
+    (err as Error & { statusCode?: number }).statusCode = 404;
+    throw err;
+  }
+
+  const newPlate =
+    typeof params.plate === 'string' && params.plate.trim()
+      ? params.plate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+      : targetVeh.plate;
+
+  if (!newPlate || newPlate.length < 4) {
+    const err = new Error('Ingresa una placa válida.');
+    (err as Error & { statusCode?: number }).statusCode = 400;
+    throw err;
+  }
+
+  if (newPlate !== targetVeh.plate) {
+    const owner = await getVehiculoByPlate(newPlate);
+    if (owner) {
+      const msg =
+        owner.driver_uid === params.targetUid
+          ? `Este conductor ya tiene otro vehículo registrado con la placa ${newPlate}.`
+          : `La placa ${newPlate} ya está registrada por otro conductor.`;
+      const err = new Error(msg);
+      (err as Error & { statusCode?: number }).statusCode = 409;
+      throw err;
+    }
+  }
+
+  const vehType = resolveVehicleType({
+    vehicleType: params.vehicleType || targetVeh.vehicle_type,
+    motoBrand: params.motoBrand ?? targetVeh.moto_brand,
+    motoModel: params.motoModel ?? targetVeh.moto_model,
+    motoColor: params.motoColor ?? targetVeh.moto_color,
+    plate: newPlate,
+  });
+
+  const deleteSet = new Set<KycDocType>(
+    Array.isArray(params.deleteDocTypes)
+      ? params.deleteDocTypes.filter((d): d is KycDocType =>
+          (ALL_KYC_DOC_TYPES as readonly string[]).includes(d)
+        )
+      : []
+  );
+
+  // Remove any vehicle docs marked for deletion strictly inside this vehicle folder
+  if (deleteSet.size > 0) {
+    const pathsToRemove = new Set<string>();
+    const { data: subListed } = await sb.storage
+      .from(KYC_BUCKET_NAME)
+      .list(`${params.targetUid}/${vehType}`, { limit: 100 })
+      .catch(() => ({ data: [] }));
+    for (const fileObj of ((subListed as Array<{ name?: string }>) || [])) {
+      const fileName = String(fileObj.name || '').trim();
+      if (!fileName || fileName === '.emptyFolderPlaceholder' || fileName.startsWith('.')) continue;
+      const resolvedDoc = resolveDocTypeFromFileName(fileName);
+      if (resolvedDoc && deleteSet.has(resolvedDoc)) {
+        pathsToRemove.add(`${params.targetUid}/${vehType}/${fileName}`);
+      }
+    }
+    for (const dt of deleteSet) {
+      const col = DOC_PATH_COLUMN[dt];
+      if (!col) continue;
+      const val = targetVeh[col];
+      if (typeof val === 'string' && val.startsWith(`${params.targetUid}/`)) {
+        const pf = getPathVehicleFolder(val, params.targetUid);
+        if (!pf || pf === vehType) {
+          pathsToRemove.add(val);
+        }
+      }
+    }
+    if (pathsToRemove.size > 0) {
+      const { error: rmErr } = await sb.storage
+        .from(KYC_BUCKET_NAME)
+        .remove(Array.from(pathsToRemove));
+      throwIfError(rmErr, 'storage.adminUpdateVehicleDossierDelete');
+    }
+  }
+
+  const uploadedPaths = params.photos
+    ? await uploadKycPhotosToBucket(params.targetUid, params.photos, vehType)
+    : {};
+
+  const resolveVehDoc = (dt: KycDocType, curVal?: string | null): string => {
+    if (uploadedPaths[dt]) return uploadedPaths[dt]!;
+    if (deleteSet.has(dt)) return '';
+    return curVal || '';
+  };
+
+  const finalFotoVehiculoPath = resolveVehDoc('vehicle_photo', targetVeh.foto_vehiculo_path);
+  const finalPlatePhotoPath = resolveVehDoc('plate_photo', targetVeh.plate_photo_path);
+  const finalPropertyCardPath = resolveVehDoc('property_card', targetVeh.tarjeta_propiedad_path);
+  const finalSoatPath = resolveVehDoc('soat', targetVeh.soat_path);
+  const finalLicensePath = resolveVehDoc('driver_license', targetVeh.licencia_path);
+
+  const nextMotoBrand =
+    typeof params.motoBrand === 'string'
+      ? params.motoBrand.trim().slice(0, 50)
+      : targetVeh.moto_brand;
+  const nextMotoModel =
+    typeof params.motoModel === 'string'
+      ? params.motoModel.trim().slice(0, 50)
+      : targetVeh.moto_model;
+  const nextMotoColor =
+    typeof params.motoColor === 'string'
+      ? params.motoColor.trim().slice(0, 40)
+      : targetVeh.moto_color;
+
+  const existingFb = vehiculoDossierMetaFallbackMap.get(targetVeh.plate);
+  const resolvedSoatVenc =
+    params.soatVencimiento !== undefined
+      ? params.soatVencimiento
+        ? normalizeLicenseExpiryDate(params.soatVencimiento)
+        : null
+      : normalizeLicenseExpiryDate(targetVeh.soat_vencimiento) ?? existingFb?.soatVencimiento ?? null;
+  const resolvedTecnoVenc =
+    params.tecnomecanicaVencimiento !== undefined
+      ? params.tecnomecanicaVencimiento
+        ? normalizeLicenseExpiryDate(params.tecnomecanicaVencimiento)
+        : null
+      : normalizeLicenseExpiryDate(targetVeh.tecnomecanica_vencimiento) ??
+        existingFb?.tecnomecanicaVencimiento ??
+        null;
+  const resolvedLicVenc =
+    params.licenciaVencimiento !== undefined
+      ? params.licenciaVencimiento
+        ? normalizeLicenseExpiryDate(params.licenciaVencimiento)
+        : null
+      : normalizeLicenseExpiryDate(targetVeh.licencia_vencimiento) ??
+        existingFb?.licenciaVencimiento ??
+        null;
+
+  const nextLicUrl = uploadedPaths.driver_license
+    ? await createLicenseSignedUrl(uploadedPaths.driver_license)
+    : deleteSet.has('driver_license')
+    ? ''
+    : targetVeh.licencia_conduccion_url || existingFb?.licenciaConduccionUrl || '';
+
+  if (newPlate !== targetVeh.plate) {
+    vehiculoDossierMetaFallbackMap.delete(targetVeh.plate);
+    vehiculoTypeFallbackMap.delete(targetVeh.plate);
+  }
+  vehiculoTypeFallbackMap.set(newPlate, vehType);
+  setVehiculoDossierMetaFallback(newPlate, {
+    soatVencimiento: resolvedSoatVenc,
+    tecnomecanicaVencimiento: resolvedTecnoVenc,
+    licenciaVencimiento: resolvedLicVenc,
+    licenciaConduccionUrl: nextLicUrl || undefined,
+    fotoVehiculoPath: finalFotoVehiculoPath,
+  });
+
+  const nowIso = new Date().toISOString();
+  const baseVehUpdate: Record<string, unknown> = {
+    plate: newPlate,
+    moto_brand: nextMotoBrand,
+    moto_model: nextMotoModel,
+    moto_color: nextMotoColor,
+    licencia_path: finalLicensePath,
+    soat_path: finalSoatPath,
+    tarjeta_propiedad_path: finalPropertyCardPath,
+    updated_at: nowIso,
+  };
+
+  let includeVehTypeCol = true;
+  let includeVehPlatePhotoCol = true;
+  let includeVehDossierCols = vehiculosDossierColsSupported;
+  let includeVehLicenseCols = vehiculosLicenseColsSupported;
+
+  const attemptVehUpdate = async () => {
+    const payload: Record<string, unknown> = { ...baseVehUpdate };
+    if (includeVehTypeCol) payload.vehicle_type = vehType;
+    if (includeVehPlatePhotoCol) payload.plate_photo_path = finalPlatePhotoPath;
+    if (includeVehDossierCols) {
+      payload.foto_vehiculo_path = finalFotoVehiculoPath;
+      payload.soat_vencimiento = resolvedSoatVenc;
+      payload.tecnomecanica_vencimiento = resolvedTecnoVenc;
+    }
+    if (includeVehLicenseCols) {
+      payload.licencia_vencimiento = resolvedLicVenc;
+      if (uploadedPaths.driver_license || deleteSet.has('driver_license')) {
+        payload.licencia_conduccion_url = nextLicUrl;
+      }
+    }
+    return sb
+      .from('vehiculos_documentos')
+      .update(payload)
+      .eq('plate', targetVeh.plate)
+      .eq('driver_uid', params.targetUid)
+      .select(VEHICULOS_CORE_COLS)
+      .single();
+  };
+
+  let vehRes = await attemptVehUpdate();
+  for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
+    let handled = false;
+    if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
+      includeVehDossierCols = false;
+      vehiculosDossierColsSupported = false;
+      handled = true;
+    }
+    if (isMissingLicenseExtraColError(vehRes.error) && includeVehLicenseCols) {
+      includeVehLicenseCols = false;
+      vehiculosLicenseColsSupported = false;
+      handled = true;
+    }
+    if (isMissingVehiculoExtendedColError(vehRes.error) && includeVehTypeCol) {
+      includeVehTypeCol = false;
+      handled = true;
+    }
+    if (isMissingKycExtraColumnError(vehRes.error) && includeVehPlatePhotoCol) {
+      includeVehPlatePhotoCol = false;
+      handled = true;
+    }
+    if (!handled) break;
+    vehRes = await attemptVehUpdate();
+  }
+  throwIfError(vehRes.error, 'admin.updateVehicleDossier');
+
+  // If the driver's active_plate was renamed, keep usuarios.active_plate in sync
+  if (
+    newPlate !== targetVeh.plate &&
+    (existingUser.active_plate || '').trim().toUpperCase() === targetVeh.plate.toUpperCase()
+  ) {
+    await sb
+      .from('usuarios')
+      .update({ active_plate: newPlate, updated_at: nowIso })
+      .eq('uid', params.targetUid);
+  }
+
+  await createNotification({
+    destinatarioUid: params.targetUid,
+    remitenteUid: params.reviewerUid,
+    remitenteRol: params.reviewerRole || 'ADMIN',
+    titulo: `Vehículo ${newPlate} actualizado`,
+    mensaje: `Los datos o documentos de tu vehículo (${newPlate}) fueron actualizados por administración.`,
+  }).catch(() => undefined);
+
+  const [refreshedUser, fullAfter, allAfterVehs] = await Promise.all([
+    getUsuarioByUid(params.targetUid),
+    listUserKycSignedUrlsFull(params.targetUid),
+    listVehiculosByDriverUid(params.targetUid).catch(() => []),
+  ]);
+
+  const userForView = refreshedUser || existingUser;
+  const primaryVeh =
+    allAfterVehs.find((v) => v.plate.toUpperCase() === (userForView.active_plate || '').toUpperCase()) ||
+    allAfterVehs.find((v) => v.plate === newPlate) ||
+    allAfterVehs[0] ||
+    null;
+
+  return {
+    photos: fullAfter.photos,
+    storageFiles: fullAfter.storageFiles,
+    vehicles: fullAfter.vehicles,
+    application: buildKycApplicationView(userForView, primaryVeh, undefined, allAfterVehs),
   };
 }
 
@@ -4507,23 +5610,28 @@ export async function listAdminApplications(params: {
 
   const vehByPlate = new Map<string, VehiculoRow>();
   const vehByDriver = new Map<string, VehiculoRow>();
+  const vehiclesByDriver = new Map<string, VehiculoRow[]>();
   for (const v of vehiculos) {
     vehByPlate.set(v.plate.toUpperCase(), v);
     if (!vehByDriver.has(v.driver_uid)) {
       vehByDriver.set(v.driver_uid, v);
     }
+    const list = vehiclesByDriver.get(v.driver_uid) || [];
+    list.push(v);
+    vehiclesByDriver.set(v.driver_uid, list);
   }
 
   const authoritySnapshot = await getAuthorityConfigSnapshot();
   const allViews = usuarios.map((u) => {
     const isPass = String(u.role || '').trim().toLowerCase() === 'passenger';
+    const driverVehicles = isPass ? [] : vehiclesByDriver.get(u.uid) || [];
     const matchedVeh = isPass
       ? null
       : (u.active_plate ? vehByPlate.get(u.active_plate.toUpperCase()) : undefined) ||
         vehByDriver.get(u.uid) ||
         null;
     const authRole = resolveAuthorityRoleSync(u, authoritySnapshot);
-    return buildKycApplicationView(u, matchedVeh, authRole);
+    return buildKycApplicationView(u, matchedVeh, authRole, driverVehicles);
   });
 
   // Sort alphabetically by full_name (Spanish locale, accent-insensitive)
@@ -4565,7 +5673,9 @@ export async function listAdminApplications(params: {
     filtered = filtered.filter((app) => {
       const nameMatch = normalizeSearchText(app.full_name).includes(cleanSearch);
       const docMatch = normalizeSearchText(app.document_number).includes(cleanSearch);
-      const plateMatch = normalizeSearchText(app.plate).includes(cleanSearch);
+      const plateMatch =
+        normalizeSearchText(app.plate).includes(cleanSearch) ||
+        Boolean(app.vehicles?.some((v) => normalizeSearchText(v.plate).includes(cleanSearch)));
       const phoneMatch = normalizeSearchText(app.phone).includes(cleanSearch);
       const emailMatch = normalizeSearchText(app.email).includes(cleanSearch);
       return nameMatch || docMatch || plateMatch || phoneMatch || emailMatch;
@@ -4632,21 +5742,28 @@ export async function listDirectUsuariosDirectory() {
 
   const vehByPlate = new Map<string, VehiculoRow>();
   const vehByDriver = new Map<string, VehiculoRow>();
+  const vehiclesByDriver = new Map<string, VehiculoRow[]>();
   for (const v of vehiculos) {
     vehByPlate.set(v.plate.toUpperCase(), v);
     if (!vehByDriver.has(v.driver_uid)) {
       vehByDriver.set(v.driver_uid, v);
     }
+    const list = vehiclesByDriver.get(v.driver_uid) || [];
+    list.push(v);
+    vehiclesByDriver.set(v.driver_uid, list);
   }
 
   const authoritySnapshot = await getAuthorityConfigSnapshot();
   const users = usuarios.map((u) => {
-    const matchedVeh =
-      (u.active_plate ? vehByPlate.get(u.active_plate.toUpperCase()) : undefined) ||
-      vehByDriver.get(u.uid) ||
-      null;
+    const isPass = String(u.role || '').trim().toLowerCase() === 'passenger';
+    const driverVehicles = isPass ? [] : vehiclesByDriver.get(u.uid) || [];
+    const matchedVeh = isPass
+      ? null
+      : (u.active_plate ? vehByPlate.get(u.active_plate.toUpperCase()) : undefined) ||
+        vehByDriver.get(u.uid) ||
+        null;
     const authRole = resolveAuthorityRoleSync(u, authoritySnapshot);
-    return buildKycApplicationView(u, matchedVeh, authRole);
+    return buildKycApplicationView(u, matchedVeh, authRole, driverVehicles);
   });
 
   users.sort((a, b) => {

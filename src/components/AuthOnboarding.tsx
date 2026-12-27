@@ -1590,6 +1590,14 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                         <LiveCameraCapture
+                          label="Foto del 2º vehículo / moto (opcional)"
+                          helperText="Fotografía clara de cuerpo entero del vehículo."
+                          value={secPhotos.vehicle_photo}
+                          onCapture={(url) =>
+                            setSecPhotos((prev) => ({ ...prev, vehicle_photo: url }))
+                          }
+                        />
+                        <LiveCameraCapture
                           label="SOAT del 2º vehículo (opcional)"
                           helperText="Puedes subirlo ahora o después."
                           value={secPhotos.soat}
@@ -1664,8 +1672,14 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                       onCapture={(url) => setRegPhotos((prev) => ({ ...prev, cedula_back: url }))}
                     />
                     <LiveCameraCapture
+                      label="Foto del vehículo / moto"
+                      helperText="Fotografía clara de cuerpo entero del vehículo."
+                      value={regPhotos.vehicle_photo}
+                      onCapture={(url) => setRegPhotos((prev) => ({ ...prev, vehicle_photo: url }))}
+                    />
+                    <LiveCameraCapture
                       label="Tarjeta de Propiedad"
-                      helperText="Licencia de tránsito de la moto."
+                      helperText="Licencia de tránsito del vehículo."
                       value={regPhotos.property_card}
                       onCapture={(url) => setRegPhotos((prev) => ({ ...prev, property_card: url }))}
                     />
@@ -3162,6 +3176,14 @@ export function RegistrationForm({
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                         <LiveCameraCapture
+                          label="Foto del 2º vehículo / moto (opcional)"
+                          helperText="Fotografía clara de cuerpo entero del vehículo."
+                          value={secPhotos.vehicle_photo}
+                          onCapture={(url) =>
+                            setSecPhotos((prev) => ({ ...prev, vehicle_photo: url }))
+                          }
+                        />
+                        <LiveCameraCapture
                           label="SOAT del 2º vehículo (opcional)"
                           helperText="Puedes capturarlo ahora o luego en tu Perfil."
                           value={secPhotos.soat}
@@ -3242,8 +3264,15 @@ export function RegistrationForm({
                 />
 
                 <LiveCameraCapture
+                  label="Foto del vehículo / moto"
+                  helperText="Fotografía clara de cuerpo entero del vehículo."
+                  value={photos.vehicle_photo}
+                  onCapture={(url) => setCapturedPhoto('vehicle_photo', url)}
+                />
+
+                <LiveCameraCapture
                   label="Tarjeta de Propiedad"
-                  helperText="Licencia de tránsito donde figure la placa de la moto."
+                  helperText="Licencia de tránsito donde figure la placa del vehículo."
                   value={photos.property_card}
                   onCapture={(url) => setCapturedPhoto('property_card', url)}
                 />

@@ -126,9 +126,12 @@ CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
   licencia_conduccion_url TEXT NOT NULL DEFAULT '',
   licencia_vencimiento DATE,
   soat_path TEXT NOT NULL DEFAULT '',
+  soat_vencimiento DATE,
+  tecnomecanica_vencimiento DATE,
   tarjeta_propiedad_path TEXT NOT NULL DEFAULT '',
   selfie_con_cedula_path TEXT NOT NULL DEFAULT '',
   plate_photo_path TEXT NOT NULL DEFAULT '',
+  foto_vehiculo_path TEXT NOT NULL DEFAULT '',
   documentos_subidos TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
   documentos_pendientes TEXT[] NOT NULL DEFAULT '{}'::TEXT[],
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -138,6 +141,9 @@ CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
 ALTER TABLE public.vehiculos_documentos
   ADD COLUMN IF NOT EXISTS permiso_provisional_hasta TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS plate_photo_path TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS foto_vehiculo_path TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS soat_vencimiento DATE,
+  ADD COLUMN IF NOT EXISTS tecnomecanica_vencimiento DATE,
   ADD COLUMN IF NOT EXISTS licencia_conduccion_url TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS licencia_vencimiento DATE;
 
