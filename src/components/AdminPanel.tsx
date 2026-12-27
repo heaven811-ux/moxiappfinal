@@ -44,6 +44,7 @@ import {
   DEFAULT_OFFICIAL_TARIFF,
   type DriverAccountStatus,
   DRIVER_KYC_DOC_ORDER,
+  evaluateLicenseExpiration,
   formatCop,
   formatDuration,
   formatProvisionalDateEs,
@@ -2731,6 +2732,16 @@ export function AdminPanel({
                         <span className="text-slate-700 font-medium">
                           {app.moto_brand} {app.moto_model} · Color {app.moto_color}
                         </span>
+                        {(() => {
+                          const lic = evaluateLicenseExpiration(app.licencia_vencimiento);
+                          return (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold ${lic.badgeClass}`}
+                            >
+                              Pase: {lic.label}
+                            </span>
+                          );
+                        })()}
                       </div>
                     )}
 
@@ -2912,6 +2923,14 @@ export function AdminPanel({
                                   Ampliar
                                 </span>
                               </button>
+                              {docType === 'driver_license' && (() => {
+                                const lic = evaluateLicenseExpiration(app.licencia_vencimiento);
+                                return (
+                                  <div className={`px-2.5 py-1.5 border-t text-[10px] font-bold leading-tight ${lic.badgeClass}`}>
+                                    Pase: {lic.label}
+                                  </div>
+                                );
+                              })()}
                               <div className="p-2 border-t border-slate-200 bg-white">
                                 {!canEditTargetData(app) ? (
                                   <div className="py-1.5 text-center text-[11px] font-semibold text-slate-500">

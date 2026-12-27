@@ -123,6 +123,8 @@ CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
   cedula_frente_path TEXT NOT NULL DEFAULT '',
   cedula_reverso_path TEXT NOT NULL DEFAULT '',
   licencia_path TEXT NOT NULL DEFAULT '',
+  licencia_conduccion_url TEXT NOT NULL DEFAULT '',
+  licencia_vencimiento DATE,
   soat_path TEXT NOT NULL DEFAULT '',
   tarjeta_propiedad_path TEXT NOT NULL DEFAULT '',
   selfie_con_cedula_path TEXT NOT NULL DEFAULT '',
@@ -135,7 +137,9 @@ CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
 
 ALTER TABLE public.vehiculos_documentos
   ADD COLUMN IF NOT EXISTS permiso_provisional_hasta TIMESTAMPTZ,
-  ADD COLUMN IF NOT EXISTS plate_photo_path TEXT NOT NULL DEFAULT '';
+  ADD COLUMN IF NOT EXISTS plate_photo_path TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS licencia_conduccion_url TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS licencia_vencimiento DATE;
 
 CREATE INDEX IF NOT EXISTS idx_vehiculos_driver_uid ON public.vehiculos_documentos (driver_uid);
 CREATE INDEX IF NOT EXISTS idx_vehiculos_disponibilidad

@@ -33,6 +33,7 @@ import {
   type DriverAccountStatus,
   DRIVER_KYC_DOC_ORDER,
   driverStatusToLegacyAccountStatus,
+  evaluateLicenseExpiration,
   formatCop,
   formatProvisionalDateEs,
   hasActiveProvisionalPermission,
@@ -148,6 +149,7 @@ export function DriverConsole({
     userProfile.emergencyContactPhone || ''
   );
   const [photos, setPhotos] = useState<Partial<Record<KycDocType, string>>>({});
+  const [licenseExpiry, setLicenseExpiry] = useState(driverPlate?.licenciaVencimiento || '');
   const [loadingPhotos, setLoadingPhotos] = useState(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [toggling, setToggling] = useState<boolean>(false);
@@ -237,8 +239,11 @@ export function DriverConsole({
       setMotoBrand(driverPlate.motoBrand);
       setMotoModel(driverPlate.motoModel);
       setMotoColor(driverPlate.motoColor);
+      if (driverPlate.licenciaVencimiento) {
+        setLicenseExpiry(driverPlate.licenciaVencimiento.slice(0, 10));
+      }
     }
-  }, [driverPlate?.plate, driverPlate?.vehicleType]);
+  }, [driverPlate?.plate, driverPlate?.vehicleType, driverPlate?.licenciaVencimiento]);
 
   const refreshDriverVehicles = useCallback(async () => {
     setLoadingVehicles(true);
@@ -409,7 +414,11 @@ export function DriverConsole({
     setPhotos((prev) => ({ ...prev, [docType]: dataUrl }));
     setReplacingDoc(docType);
     try {
-      const res = await replaceMyKycPhoto(docType, dataUrl);
+      const res = await replaceMyKycPhoto(
+        docType,
+        dataUrl,
+        docType === 'driver_license' && licenseExpiry ? licenseExpiry : undefined
+      );
       setPhotos((prev) => ({
         ...prev,
         ...res.photos,
@@ -687,6 +696,14 @@ export function DriverConsole({
       setErrorMsg('Ingresa un teléfono válido para tu contacto de emergencia.');
       return;
     }
+    if (!photos.driver_license) {
+      setErrorMsg('Debes subir la Foto de la Licencia de Conducción (Pase).');
+      return;
+    }
+    if (!licenseExpiry) {
+      setErrorMsg('Debes ingresar la fecha de vencimiento de tu Licencia de Conducción (Pase).');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -713,6 +730,7 @@ export function DriverConsole({
         motoModel: motoModel.trim() || VEHICLE_TYPE_META[vehicleType].defaultModel,
         motoColor: motoColor.trim(),
         photos,
+        licenseExpiry,
       });
 
       setEditingVehicleInModal(false);
@@ -1909,12 +1927,34 @@ export function DriverConsole({
                     value={photos.cedula_back}
                     onCapture={(url) => setCapturedPhoto('cedula_back', url)}
                   />
-                  <LiveCameraCapture
-                    label={`Licencia de Conducción${!photos.driver_license ? ' (Falta subir)' : ''}`}
-                    helperText="Categoría A1/A2 vigente."
-                    value={photos.driver_license}
-                    onCapture={(url) => setCapturedPhoto('driver_license', url)}
-                  />
+                  <div className="space-y-2">
+                    <LiveCameraCapture
+                      label={`Foto de la Licencia de Conducción (Pase) *${!photos.driver_license ? ' (Falta subir)' : ''}`}
+                      helperText="Obligatoria. Categoría vigente y legible."
+                      value={photos.driver_license}
+                      onCapture={(url) => setCapturedPhoto('driver_license', url)}
+                    />
+                    <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                      <label className="block text-[11px] font-bold text-[#111827]">
+                        Fecha de vencimiento de la licencia (Pase) *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={licenseExpiry}
+                        onChange={(e) => setLicenseExpiry(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                      />
+                      {licenseExpiry && (() => {
+                        const status = evaluateLicenseExpiration(licenseExpiry);
+                        return (
+                          <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${status.badgeClass}`}>
+                            {status.label}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </div>
                   <LiveCameraCapture
                     label={`SOAT vigente${!photos.soat ? ' (Falta subir)' : ''}`}
                     helperText="Póliza SOAT de la moto."
@@ -2316,17 +2356,44 @@ export function DriverConsole({
                     statusText={pendingReviewDocs.includes('cedula_back') ? 'Cambio en revisión por el administrador' : 'Guardada en kyc-documentos'}
                     onCapture={(url) => void handleImmediatePhotoReplace('cedula_back', url)}
                   />
-                  <LiveCameraCapture
-                    label={`Licencia de Conducción${!photos.driver_license ? ' (Pendiente)' : ''}`}
-                    helperText="Categoría A1/A2 vigente."
-                    value={photos.driver_license}
-                    allowReplace={!photos.driver_license || missingDocs.includes('driver_license') || effectiveVerification === 'RECHAZADO'}
-                    busy={replacingDoc === 'driver_license'}
-                    underReview={pendingReviewDocs.includes('driver_license')}
-                    reviewBadgeText="Cambio en revisión por el administrador"
-                    statusText={pendingReviewDocs.includes('driver_license') ? 'Cambio en revisión por el administrador' : 'Guardada en kyc-documentos'}
-                    onCapture={(url) => void handleImmediatePhotoReplace('driver_license', url)}
-                  />
+                  <div className="space-y-2">
+                    <LiveCameraCapture
+                      label={`Foto de la Licencia de Conducción (Pase) *${!photos.driver_license ? ' (Pendiente)' : ''}`}
+                      helperText="Obligatoria. Categoría vigente y legible."
+                      value={photos.driver_license}
+                      allowReplace={
+                        !photos.driver_license ||
+                        missingDocs.includes('driver_license') ||
+                        effectiveVerification === 'RECHAZADO' ||
+                        evaluateLicenseExpiration(licenseExpiry || driverPlate?.licenciaVencimiento).state !== 'active'
+                      }
+                      busy={replacingDoc === 'driver_license'}
+                      underReview={pendingReviewDocs.includes('driver_license')}
+                      reviewBadgeText="Cambio en revisión por el administrador"
+                      statusText={pendingReviewDocs.includes('driver_license') ? 'Cambio en revisión por el administrador' : 'Guardada en kyc-documentos'}
+                      onCapture={(url) => void handleImmediatePhotoReplace('driver_license', url)}
+                    />
+                    <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                      <label className="block text-[11px] font-bold text-[#111827]">
+                        Fecha de vencimiento de la licencia (Pase) *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={licenseExpiry}
+                        onChange={(e) => setLicenseExpiry(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                      />
+                      {(() => {
+                        const status = evaluateLicenseExpiration(licenseExpiry || driverPlate?.licenciaVencimiento);
+                        return (
+                          <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${status.badgeClass}`}>
+                            {status.label}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </div>
                   <LiveCameraCapture
                     label={`SOAT vigente${!photos.soat ? ' (Pendiente)' : ''}`}
                     helperText="Póliza SOAT de la moto."

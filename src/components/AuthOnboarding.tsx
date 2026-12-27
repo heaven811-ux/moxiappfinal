@@ -24,6 +24,7 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_OFFICIAL_TARIFF,
+  evaluateLicenseExpiration,
   getTariffForVehicle,
   KYC_DOC_LABELS,
   type KycDocType,
@@ -295,6 +296,7 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
   const [regMotoModel, setRegMotoModel] = useState(VEHICLE_PRESETS.moto.model);
   const [regMotoColor, setRegMotoColor] = useState(VEHICLE_PRESETS.moto.color);
   const [regPhotos, setRegPhotos] = useState<Partial<Record<KycDocType, string>>>({});
+  const [regLicenseExpiry, setRegLicenseExpiry] = useState('');
   const [manualPlateMode, setManualPlateMode] = useState(false);
   const [plateScannerTarget, setPlateScannerTarget] = useState<'primary' | 'secondary' | null>(null);
 
@@ -465,6 +467,14 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
       );
       return;
     }
+    if (!regPhotos.driver_license) {
+      setLocalError('Debes subir la Foto de la Licencia de Conducción (Pase).');
+      return;
+    }
+    if (!regLicenseExpiry) {
+      setLocalError('Debes ingresar la fecha de vencimiento de tu Licencia de Conducción (Pase).');
+      return;
+    }
 
     let secondVehiclePayload: AdditionalVehiclePayload | null = null;
     if (addSecondVehicle) {
@@ -515,6 +525,7 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
         motoModel: regMotoModel.trim() || VEHICLE_PRESETS[regVehicleType].model,
         motoColor: regMotoColor.trim(),
         photos: regPhotos,
+        licenseExpiry: regLicenseExpiry,
         secondVehicle: secondVehiclePayload,
         aceptoTerminos: true,
         fechaAceptacionTerminos: regFechaAceptacion || new Date().toISOString(),
@@ -1612,12 +1623,34 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                       value={regPhotos.soat}
                       onCapture={(url) => setRegPhotos((prev) => ({ ...prev, soat: url }))}
                     />
-                    <LiveCameraCapture
-                      label="Licencia de Conducción"
-                      helperText="Categoría A1/A2 vigente."
-                      value={regPhotos.driver_license}
-                      onCapture={(url) => setRegPhotos((prev) => ({ ...prev, driver_license: url }))}
-                    />
+                    <div className="space-y-2">
+                      <LiveCameraCapture
+                        label="Foto de la Licencia de Conducción (Pase) *"
+                        helperText="Obligatoria. Categoría A1/A2/B1/C1 vigente y legible."
+                        value={regPhotos.driver_license}
+                        onCapture={(url) => setRegPhotos((prev) => ({ ...prev, driver_license: url }))}
+                      />
+                      <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                        <label className="block text-[11px] font-bold text-[#111827]">
+                          Fecha de vencimiento de la licencia (Pase) *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={regLicenseExpiry}
+                          onChange={(e) => setRegLicenseExpiry(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                        />
+                        {regLicenseExpiry && (() => {
+                          const status = evaluateLicenseExpiration(regLicenseExpiry);
+                          return (
+                            <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${status.badgeClass}`}>
+                              {status.label}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </div>
                     <LiveCameraCapture
                       label="Cédula (Frente)"
                       helperText="Cara frontal de tu cédula."
@@ -1846,6 +1879,7 @@ export function RegistrationForm({
   const [motoColor, setMotoColor] = useState(VEHICLE_PRESETS.moto.color);
 
   const [photos, setPhotos] = useState<Partial<Record<KycDocType, string>>>({});
+  const [licenseExpiry, setLicenseExpiry] = useState('');
   const [savingAll, setSavingAll] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [plateScannerTarget, setPlateScannerTarget] = useState<'primary' | 'secondary' | null>(null);
@@ -2009,6 +2043,14 @@ export function RegistrationForm({
       );
       return;
     }
+    if (!photos.driver_license) {
+      setErrorMsg('Debes subir la Foto de la Licencia de Conducción (Pase).');
+      return;
+    }
+    if (!licenseExpiry) {
+      setErrorMsg('Debes ingresar la fecha de vencimiento de tu Licencia de Conducción (Pase).');
+      return;
+    }
 
     if (addSecondVehicle) {
       const cleanSecPlate = normalizePlate(secPlate);
@@ -2072,6 +2114,7 @@ export function RegistrationForm({
         motoModel: motoModel.trim() || VEHICLE_PRESETS[vehicleType].model,
         motoColor: motoColor.trim(),
         photos,
+        licenseExpiry: isDriverRole ? licenseExpiry : undefined,
         secondVehicle: secondVehiclePayload,
         aceptoTerminos: true,
         fechaAceptacionTerminos: acceptedIso,
@@ -3162,12 +3205,34 @@ export function RegistrationForm({
                   onCapture={(url) => setCapturedPhoto('cedula_back', url)}
                 />
 
-                <LiveCameraCapture
-                  label="Licencia de Conducción"
-                  helperText="Categoría A1/A2 vigente y completamente legible."
-                  value={photos.driver_license}
-                  onCapture={(url) => setCapturedPhoto('driver_license', url)}
-                />
+                <div className="space-y-2">
+                  <LiveCameraCapture
+                    label="Foto de la Licencia de Conducción (Pase) *"
+                    helperText="Obligatoria. Categoría vigente y completamente legible."
+                    value={photos.driver_license}
+                    onCapture={(url) => setCapturedPhoto('driver_license', url)}
+                  />
+                  <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-3 space-y-1.5">
+                    <label className="block text-xs font-bold text-[#111827]">
+                      Fecha de vencimiento de la licencia (Pase) *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={licenseExpiry}
+                      onChange={(e) => setLicenseExpiry(e.target.value)}
+                      className="w-full min-h-[42px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-sm font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                    />
+                    {licenseExpiry && (() => {
+                      const status = evaluateLicenseExpiration(licenseExpiry);
+                      return (
+                        <div className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-[11px] font-bold ${status.badgeClass}`}>
+                          {status.label}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
 
                 <LiveCameraCapture
                   label="SOAT vigente"

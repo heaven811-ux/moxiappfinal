@@ -101,6 +101,8 @@ interface VehiculoDto {
   last_payment_id: string;
   documentos_subidos?: KycDocType[];
   documentos_pendientes?: KycDocType[];
+  licencia_conduccion_url?: string | null;
+  licencia_vencimiento?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -301,6 +303,8 @@ function mapVehiculoDto(dto: VehiculoDto): MotorcyclePlate {
     lastPaymentId: dto.last_payment_id || '',
     submittedDocs: Array.isArray(dto.documentos_subidos) ? dto.documentos_subidos : undefined,
     missingDocs: Array.isArray(dto.documentos_pendientes) ? dto.documentos_pendientes : undefined,
+    licenciaConduccionUrl: dto.licencia_conduccion_url ?? null,
+    licenciaVencimiento: dto.licencia_vencimiento ?? null,
     createdAt: toAppTimestamp(dto.created_at),
     updatedAt: toAppTimestamp(dto.updated_at),
   };

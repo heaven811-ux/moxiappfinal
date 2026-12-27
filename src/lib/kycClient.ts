@@ -69,6 +69,8 @@ export interface KycApplicationRecord {
   photoDocTypes: KycDocType[];
   missingDocTypes?: KycDocType[];
   pending_review_docs?: KycDocType[];
+  licencia_conduccion_url?: string | null;
+  licencia_vencimiento?: string | null;
   acepto_terminos?: boolean;
   fecha_aceptacion_terminos?: string | null;
 }
@@ -248,6 +250,7 @@ export async function registerWithPhonePassword(payload: {
   motoModel?: string;
   motoColor?: string;
   photos?: Partial<Record<KycDocType, string>>;
+  licenseExpiry?: string;
   secondVehicle?: AdditionalVehiclePayload | null;
   aceptoTerminos: boolean;
   fechaAceptacionTerminos: string;
@@ -298,6 +301,7 @@ export async function submitKycRegistration(payload: {
   baseFare?: number;
   ratePerMinute?: number;
   photos: Partial<Record<KycDocType, string>>;
+  licenseExpiry?: string;
   secondVehicle?: AdditionalVehiclePayload | null;
   aceptoTerminos: boolean;
   fechaAceptacionTerminos: string;
@@ -338,6 +342,7 @@ export async function syncKycApplication(payload: {
   baseFare?: number;
   ratePerMinute?: number;
   photos?: Partial<Record<KycDocType, string>>;
+  licenseExpiry?: string;
   aceptoTerminos?: boolean;
   fechaAceptacionTerminos?: string;
 }): Promise<KycApplicationRecord> {
@@ -461,17 +466,47 @@ export interface ReplaceMyKycPhotoResponse {
 
 export async function replaceMyKycPhoto(
   docType: KycDocType,
-  imageDataUrl: string
+  imageDataUrl: string,
+  licenseExpiry?: string
 ): Promise<ReplaceMyKycPhotoResponse> {
   const headers = await getAuthHeaders();
   const res = await fetch('/api/usuario/kyc-doc/reemplazar', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ docType, imageDataUrl }),
+    body: JSON.stringify({
+      docType,
+      imageDataUrl,
+      ...(licenseExpiry ? { licenseExpiry } : {}),
+    }),
   });
   const data = await parseJsonSafely<ReplaceMyKycPhotoResponse & { error?: string }>(res);
   if (!res.ok || !data) {
     throw new Error(data?.error || 'No se pudo reemplazar la fotografía en Supabase Storage.');
+  }
+  return data;
+}
+
+export async function updateMyLicenseExpiry(licenseExpiry: string): Promise<{
+  ok: boolean;
+  licenciaVencimiento: string;
+  licenciaConduccionUrl?: string | null;
+}> {
+  const headers = await getAuthHeaders();
+  const res = await fetch('/api/usuario/licencia-vencimiento', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ licenseExpiry }),
+  });
+  const data = await parseJsonSafely<{
+    ok: boolean;
+    licenciaVencimiento: string;
+    licenciaConduccionUrl?: string | null;
+    error?: string;
+  }>(res);
+  if (!res.ok || !data?.ok) {
+    throw new Error(
+      data?.error || 'No se pudo guardar la fecha de vencimiento de la licencia de conducción.'
+    );
   }
   return data;
 }

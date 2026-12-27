@@ -74,6 +74,7 @@ import {
   listVehiculosByDriverUid,
   listViajeHistory,
   markOtpVerified,
+  normalizeLicenseExpiryDate,
   type PagoWompiRow,
   recordViajeGpsTelemetry,
   registerOrUpdateDriverVehicle,
@@ -93,6 +94,7 @@ import {
   updateAdminSoporteTicket,
   updateCreatedWompiTx,
   updateDirectWompiStatus,
+  updateDriverLicenseExpiry,
   updateDriverVehicleGpsLocation,
   updateOfficialTariff,
   updatePassengerPresenceInSupabase,
@@ -839,13 +841,49 @@ app.post(
       return;
     }
 
+    const rawLicenseExpiry = body.licenseExpiry ?? body.licenciaVencimiento;
+    const licenseExpiry =
+      docType === 'driver_license' && typeof rawLicenseExpiry === 'string' && rawLicenseExpiry.trim()
+        ? normalizeLicenseExpiryDate(rawLicenseExpiry)
+        : null;
+    if (
+      docType === 'driver_license' &&
+      typeof rawLicenseExpiry === 'string' &&
+      rawLicenseExpiry.trim() &&
+      !licenseExpiry
+    ) {
+      res.status(400).json({
+        error: 'La fecha de vencimiento de la licencia de conducción debe tener formato YYYY-MM-DD válido.',
+      });
+      return;
+    }
+
     const result = await replaceUserKycDocument({
       uid: req.authUser!.uid,
       docType,
       imageDataUrl,
+      licenseExpiry,
     });
 
     res.json(result);
+  })
+);
+
+app.post(
+  '/api/usuario/licencia-vencimiento',
+  requireFirebaseAuth,
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const raw = body.licenseExpiry ?? body.licenciaVencimiento;
+    const licenseExpiry = normalizeLicenseExpiryDate(raw);
+    if (!licenseExpiry) {
+      res.status(400).json({
+        error: 'Ingresa una fecha de vencimiento válida (formato YYYY-MM-DD) para tu licencia de conducción.',
+      });
+      return;
+    }
+    const result = await updateDriverLicenseExpiry(req.authUser!.uid, licenseExpiry);
+    res.json({ ok: true, ...result });
   })
 );
 
@@ -2633,6 +2671,21 @@ app.post(
         });
         return;
       }
+      if (!isValidLiveImageDataUrl(photos.driver_license)) {
+        res.status(400).json({
+          error: 'Debes subir la foto en vivo de tu Licencia de Conducción (Pase).',
+        });
+        return;
+      }
+      const driverLicenseExpiry = normalizeLicenseExpiryDate(
+        body.licenseExpiry ?? body.licenciaVencimiento
+      );
+      if (!driverLicenseExpiry) {
+        res.status(400).json({
+          error: 'Ingresa la fecha de vencimiento válida de tu Licencia de Conducción (Pase).',
+        });
+        return;
+      }
       for (const docType of ALL_KYC_DOC_TYPES) {
         const candidate = photos[docType];
         if (
@@ -2778,6 +2831,10 @@ app.post(
       baseFare: vehicleScheme.baseFare,
       ratePerMinute: vehicleScheme.ratePerMinute,
       photos: role === 'driver' ? photos : passengerPhotos,
+      licenseExpiry:
+        role === 'driver'
+          ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
+          : null,
       secondVehicle,
       forceInitialSubmit: true,
       initialAccountStatus: 'PENDIENTE_VERIFICACION',
@@ -3155,8 +3212,25 @@ app.post(
       }
     }
 
-    // Drivers may submit registration with missing optional/pending documents,
-    // but any document photo that IS attached must be a valid live camera image.
+    if (isDriverRole) {
+      if (!isValidLiveImageDataUrl(photos.driver_license)) {
+        res.status(400).json({
+          error: 'Debes subir la foto en vivo de tu Licencia de Conducción (Pase).',
+        });
+        return;
+      }
+      const driverLicenseExpiry = normalizeLicenseExpiryDate(
+        body.licenseExpiry ?? body.licenciaVencimiento
+      );
+      if (!driverLicenseExpiry) {
+        res.status(400).json({
+          error: 'Ingresa la fecha de vencimiento válida de tu Licencia de Conducción (Pase).',
+        });
+        return;
+      }
+    }
+
+    // Any document photo that IS attached must be a valid live camera image.
     for (const docType of ALL_KYC_DOC_TYPES) {
       const candidate = photos[docType];
       if (candidate !== undefined && candidate !== null && candidate !== '' && !isValidLiveImageDataUrl(candidate)) {
@@ -3206,6 +3280,9 @@ app.post(
       baseFare: vehicleScheme.baseFare,
       ratePerMinute: vehicleScheme.ratePerMinute,
       photos,
+      licenseExpiry: isDriverRole
+        ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
+        : null,
       secondVehicle,
       forceInitialSubmit: true,
       aceptoTerminos: true,
@@ -3307,6 +3384,9 @@ app.post(
       baseFare: vehicleScheme.baseFare,
       ratePerMinute: vehicleScheme.ratePerMinute,
       photos,
+      licenseExpiry: isDriverRole
+        ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
+        : null,
       aceptoTerminos: body.aceptoTerminos === true ? true : existing?.acepto_terminos,
       fechaAceptacionTerminos:
         typeof body.fechaAceptacionTerminos === 'string' && !Number.isNaN(Date.parse(body.fechaAceptacionTerminos))

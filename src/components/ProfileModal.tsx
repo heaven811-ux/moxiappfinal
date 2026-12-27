@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  evaluateLicenseExpiration,
   getRequiredKycDocsForRole,
   isLowRatingBlocked,
   KYC_DOC_LABELS,
@@ -25,7 +26,7 @@ import {
   type UserProfile,
 } from '../types/motoya';
 import { getMyPlate, getPlateByCode, getUserKycDocsFull, createSupportTicket } from '../lib/supabaseService';
-import { replaceMyKycPhoto } from '../lib/kycClient';
+import { replaceMyKycPhoto, updateMyLicenseExpiry } from '../lib/kycClient';
 import { clearBrowserTestStoragePreservingSession } from '../lib/firebase';
 import { LiveCameraCapture } from './LiveCameraCapture';
 import { ReliabilityBadge, ReliabilityNameTag } from './ReliabilityBadge';
@@ -53,8 +54,8 @@ const DOC_CAPTURE_META: Record<
     defaultFacing: 'user',
   },
   driver_license: {
-    title: 'Licencia de Conducción',
-    helperText: 'Licencia vigente para motocicleta.',
+    title: 'Foto de la Licencia de Conducción (Pase) *',
+    helperText: 'Obligatoria. Licencia vigente y legible para verificar renovación.',
   },
   soat: {
     title: 'SOAT vigente',
@@ -115,6 +116,8 @@ export function ProfileModal({
   const [photos, setPhotos] = useState<Partial<Record<KycDocType, string>>>({});
   const [storageFiles, setStorageFiles] = useState<KycStorageFileEntry[]>([]);
   const [plateSummary, setPlateSummary] = useState<MotorcyclePlate | null>(null);
+  const [licenseExpiry, setLicenseExpiry] = useState<string>('');
+  const [savingLicenseExpiry, setSavingLicenseExpiry] = useState(false);
   const roleRequiredDocs = getRequiredKycDocsForRole(userProfile.role);
   const [showDocsEditor, setShowDocsEditor] = useState(
     () =>
@@ -154,6 +157,9 @@ export function ProfileModal({
           setPhotos(docsRes.docs);
           setStorageFiles(docsRes.storageFiles);
           setPlateSummary(myPlateData);
+          if (myPlateData?.licenciaVencimiento) {
+            setLicenseExpiry(myPlateData.licenciaVencimiento.slice(0, 10));
+          }
           setPendingReviewDocs(userProfile.pendingReviewDocs || []);
         }
       } catch {
@@ -173,7 +179,11 @@ export function ProfileModal({
     setPhotos((prev) => ({ ...prev, [docType]: dataUrl }));
     setReplacingDoc(docType);
     try {
-      const res = await replaceMyKycPhoto(docType, dataUrl);
+      const res = await replaceMyKycPhoto(
+        docType,
+        dataUrl,
+        docType === 'driver_license' && licenseExpiry ? licenseExpiry : undefined
+      );
       setPhotos((prev) => ({
         ...prev,
         ...res.photos,
@@ -545,25 +555,98 @@ export function ProfileModal({
                   {expectedDocs.map((docType) => {
                     const meta = DOC_CAPTURE_META[docType];
                     const isUnderReview = pendingReviewDocs.includes(docType);
+                    const licenseStatus =
+                      docType === 'driver_license'
+                        ? evaluateLicenseExpiration(licenseExpiry || plateSummary?.licenciaVencimiento)
+                        : null;
                     const isDocRejectedOrMissing =
                       !photos[docType] ||
                       (userProfile.missingDocs || []).includes(docType) ||
                       passengerStatus === 'BLOQUEADO' ||
-                      driverStatus === 'BLOQUEADO_CONDUCTOR';
+                      driverStatus === 'BLOQUEADO_CONDUCTOR' ||
+                      (docType === 'driver_license' &&
+                        (licenseStatus?.state === 'expired' ||
+                          licenseStatus?.state === 'expiring_soon' ||
+                          licenseStatus?.state === 'missing'));
                     return (
-                      <LiveCameraCapture
-                        key={docType}
-                        label={`${meta.title}${!photos[docType] ? ' (Falta subir)' : ''}`}
-                        helperText={meta.helperText}
-                        defaultFacing={meta.defaultFacing}
-                        value={photos[docType]}
-                        allowReplace={isDocRejectedOrMissing}
-                        busy={replacingDoc === docType}
-                        underReview={isUnderReview}
-                        reviewBadgeText="Cambio en revisión por el administrador"
-                        statusText={isUnderReview ? 'Cambio en revisión por el administrador' : 'Guardada en kyc-documentos'}
-                        onCapture={(url) => void handleImmediatePhotoReplace(docType, url)}
-                      />
+                      <div key={docType} className="space-y-2">
+                        <LiveCameraCapture
+                          label={`${meta.title}${!photos[docType] ? ' (Falta subir)' : ''}`}
+                          helperText={meta.helperText}
+                          defaultFacing={meta.defaultFacing}
+                          value={photos[docType]}
+                          allowReplace={isDocRejectedOrMissing}
+                          busy={replacingDoc === docType}
+                          underReview={isUnderReview}
+                          reviewBadgeText="Cambio en revisión por el administrador"
+                          statusText={isUnderReview ? 'Cambio en revisión por el administrador' : 'Guardada en kyc-documentos'}
+                          onCapture={(url) => void handleImmediatePhotoReplace(docType, url)}
+                        />
+                        {docType === 'driver_license' && isDriverRole && (
+                          <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-3 space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <label className="text-xs font-bold text-[#111827]">
+                                Fecha de vencimiento de la licencia (Pase) *
+                              </label>
+                              {licenseStatus && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md border text-[10px] font-bold ${licenseStatus.badgeClass}`}
+                                >
+                                  {licenseStatus.label}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                type="date"
+                                required
+                                value={licenseExpiry}
+                                onChange={(e) => setLicenseExpiry(e.target.value)}
+                                className="flex-1 min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                              />
+                              <button
+                                type="button"
+                                disabled={savingLicenseExpiry || !licenseExpiry}
+                                onClick={() => {
+                                  void (async () => {
+                                    setErrorMsg(null);
+                                    setReplaceNotice(null);
+                                    setSavingLicenseExpiry(true);
+                                    try {
+                                      const res = await updateMyLicenseExpiry(licenseExpiry);
+                                      setPlateSummary((prev) =>
+                                        prev
+                                          ? {
+                                              ...prev,
+                                              licenciaVencimiento: res.licenciaVencimiento,
+                                              licenciaConduccionUrl:
+                                                res.licenciaConduccionUrl ?? prev.licenciaConduccionUrl,
+                                            }
+                                          : prev
+                                      );
+                                      await onSaved();
+                                      setReplaceNotice(
+                                        `Fecha de vencimiento del pase actualizada (${res.licenciaVencimiento}).`
+                                      );
+                                    } catch (err) {
+                                      setErrorMsg(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'No se pudo guardar la fecha de vencimiento del pase.'
+                                      );
+                                    } finally {
+                                      setSavingLicenseExpiry(false);
+                                    }
+                                  })();
+                                }}
+                                className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#111827] text-[#FACC15] text-xs font-bold hover:bg-black disabled:opacity-50 cursor-pointer shrink-0"
+                              >
+                                {savingLicenseExpiry ? 'Guardando...' : 'Guardar fecha'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
 

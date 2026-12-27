@@ -375,8 +375,108 @@ export interface MotorcyclePlate {
   lastPaymentId: string;
   submittedDocs?: KycDocType[];
   missingDocs?: KycDocType[];
+  licenciaConduccionUrl?: string | null;
+  licenciaVencimiento?: string | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+export type LicenseExpirationState = 'missing' | 'expired' | 'expiring_soon' | 'active';
+
+export interface LicenseExpirationStatus {
+  state: LicenseExpirationState;
+  dateIso: string | null;
+  daysRemaining: number | null;
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+}
+
+function getBogotaTodayIso(): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Bogota',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === 'year')?.value;
+    const m = parts.find((p) => p.type === 'month')?.value;
+    const d = parts.find((p) => p.type === 'day')?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fallback to UTC date string
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function normalizeLicenseDateIso(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return null;
+  const [yStr, mStr, dStr] = trimmed.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+  if (y < 1990 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31) return null;
+  const check = new Date(Date.UTC(y, m - 1, d));
+  if (
+    check.getUTCFullYear() !== y ||
+    check.getUTCMonth() !== m - 1 ||
+    check.getUTCDate() !== d
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function evaluateLicenseExpiration(dateIso?: string | null): LicenseExpirationStatus {
+  const clean = normalizeLicenseDateIso(dateIso);
+  if (!clean) {
+    return {
+      state: 'missing',
+      dateIso: null,
+      daysRemaining: null,
+      label: 'Sin fecha registrada',
+      shortLabel: 'Sin fecha',
+      badgeClass: 'bg-slate-100 border-slate-300 text-slate-700',
+    };
+  }
+  const todayIso = getBogotaTodayIso();
+  const [ty, tm, td] = todayIso.split('-').map(Number);
+  const [ey, em, ed] = clean.split('-').map(Number);
+  const diffMs = Date.UTC(ey, em - 1, ed) - Date.UTC(ty, tm - 1, td);
+  const daysRemaining = Math.round(diffMs / 86_400_000);
+
+  if (daysRemaining < 0) {
+    return {
+      state: 'expired',
+      dateIso: clean,
+      daysRemaining,
+      label: `VENCIDA · Requiere renovación (${clean})`,
+      shortLabel: 'VENCIDA',
+      badgeClass: 'bg-red-100 border-red-400 text-red-900',
+    };
+  }
+  if (daysRemaining <= 30) {
+    return {
+      state: 'expiring_soon',
+      dateIso: clean,
+      daysRemaining,
+      label: `Próxima a vencer (${daysRemaining} d) · ${clean}`,
+      shortLabel: `Vence en ${daysRemaining} d`,
+      badgeClass: 'bg-amber-100 border-amber-400 text-amber-950',
+    };
+  }
+  return {
+    state: 'active',
+    dateIso: clean,
+    daysRemaining,
+    label: `Activa · Vence ${clean}`,
+    shortLabel: `Activa (${clean})`,
+    badgeClass: 'bg-emerald-100 border-emerald-400 text-emerald-900',
+  };
 }
 
 export interface MeetupSignalPreset {
