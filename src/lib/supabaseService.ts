@@ -59,6 +59,8 @@ interface UsuarioDto {
   calificacion_promedio?: number;
   total_calificaciones?: number;
   total_viajes_completados?: number;
+  is_blocked?: boolean;
+  bloqueado?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -247,6 +249,8 @@ function mapUsuarioDto(dto: UsuarioDto): UserProfile {
         : 5,
     totalReviews: Number(dto.total_calificaciones ?? 0),
     totalCompletedRides: Number(dto.total_viajes_completados ?? 0),
+    isBlocked: Boolean(dto.is_blocked || dto.bloqueado),
+    bloqueado: Boolean(dto.bloqueado || dto.is_blocked),
     createdAt: toAppTimestamp(dto.created_at),
     updatedAt: toAppTimestamp(dto.updated_at),
   };
@@ -1439,47 +1443,57 @@ export async function finishRide(params: {
     return status === 502 || status === 503 || status === 504;
   };
 
+  const finishDeadlineMs = Date.now() + 9_500;
   let lastError: unknown = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
+    const remainingMs = finishDeadlineMs - Date.now();
+    if (remainingMs <= 800) break;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       const offlineErr = new Error('Sin conexión a internet.') as Error & { isOffline?: boolean };
       offlineErr.isOffline = true;
       throw offlineErr;
     }
     try {
-      return await attemptFinishRequest(12_000);
+      return await attemptFinishRequest(Math.min(8_500, remainingMs));
     } catch (err) {
       lastError = err;
       if (!isTransientError(err)) {
-        // Check if another participant or prior request already finished it in DB
-        const latest = await getRideById(params.rideId).catch(() => null);
+        const latest = await Promise.race([
+          getRideById(params.rideId).catch(() => null),
+          new Promise<null>((r) => window.setTimeout(() => r(null), 1500)),
+        ]);
         if (latest?.ride && latest.ride.status !== 'active') {
           return latest.ride;
         }
         throw err instanceof Error ? err : new Error('No se pudo finalizar el viaje.');
       }
 
-      // If network went down completely (TypeError), fail fast so offline queue activates promptly
       if (err instanceof TypeError) {
         const offlineErr = new Error('Sin conexión a internet.') as Error & { isOffline?: boolean };
         offlineErr.isOffline = true;
         throw offlineErr;
       }
 
-      // Before retrying (or failing), verify whether the DB already marked the ride as FINALIZADO/completed
-      const latest = await getRideById(params.rideId).catch(() => null);
+      const latest = await Promise.race([
+        getRideById(params.rideId).catch(() => null),
+        new Promise<null>((r) => window.setTimeout(() => r(null), 1500)),
+      ]);
       if (latest?.ride && latest.ride.status !== 'active') {
         return latest.ride;
       }
 
-      if (attempt === 0) {
-        await new Promise((resolve) => window.setTimeout(resolve, 600));
+      if (attempt === 0 && finishDeadlineMs - Date.now() > 2500) {
+        await new Promise((resolve) => window.setTimeout(resolve, 400));
+      } else {
+        break;
       }
     }
   }
 
-  // Final recovery check after second attempt
-  const finalCheck = await getRideById(params.rideId).catch(() => null);
+  const finalCheck = await Promise.race([
+    getRideById(params.rideId).catch(() => null),
+    new Promise<null>((r) => window.setTimeout(() => r(null), 1200)),
+  ]);
   if (finalCheck?.ride && finalCheck.ride.status !== 'active') {
     return finalCheck.ride;
   }

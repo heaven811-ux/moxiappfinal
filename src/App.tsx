@@ -215,6 +215,7 @@ function MoxiApp() {
     });
 
     const isRejected =
+      Boolean(userProfile.bloqueado || userProfile.isBlocked) ||
       userProfile.accountStatus === 'RECHAZADO' ||
       passengerStatus === 'BLOQUEADO' ||
       (isDriverRole &&

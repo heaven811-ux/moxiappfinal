@@ -59,6 +59,8 @@ export interface KycApplicationRecord {
   permiso_provisional_hasta?: string | null;
   actualizado_para_revision?: boolean;
   is_blocked?: boolean;
+  bloqueado?: boolean;
+  rating_avg?: number;
   rejection_reason: string;
   reviewed_by: string;
   reviewed_at: string;
@@ -672,6 +674,25 @@ export async function admitirUsuarioApi(uid: string): Promise<KycApplicationReco
         res,
         data?.error,
         'No se pudo admitir al usuario en Supabase.'
+      )
+    );
+  }
+  return data.application;
+}
+
+export async function desbloquearUsuarioApi(uid: string): Promise<KycApplicationRecord> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(`/api/admin/usuarios/${encodeURIComponent(uid)}/desbloquear`, {
+    method: 'POST',
+    headers,
+  });
+  const data = await parseJsonSafely<{ application: KycApplicationRecord; error?: string }>(res);
+  if (!res.ok || !data?.application) {
+    throw new Error(
+      describeFailedResponse(
+        res,
+        data?.error,
+        'No se pudo desbloquear al usuario en Supabase.'
       )
     );
   }

@@ -31,7 +31,7 @@ interface CityMapBackdropProps {
   destinationLabel?: string;
   estimatedFareLabel?: string;
   gpsActive?: boolean;
-  userCoords?: MapLatLng | null;
+  userCoords?: (MapLatLng & { headingDegrees?: number | null }) | null;
   demandRadar?: DemandRadarSummary | null;
   selectedDemandZoneId?: string | null;
   onSelectDemandZone?: (zoneId: string) => void;
@@ -125,10 +125,66 @@ export function CityMapBackdrop({
   onSelectDemandZoneRef.current = onSelectDemandZone;
 
   const defaultCenter = useMemo(() => resolveCityDefaultCenter(cityLabel), [cityLabel]);
+  const liveVehicleCoords = useMemo<MapLatLng | null>(() => {
+    if (activeRide?.status === 'active') {
+      if (mode === 'driver' && userCoords && Number.isFinite(userCoords.lat) && Number.isFinite(userCoords.lng)) {
+        return { lat: userCoords.lat, lng: userCoords.lng };
+      }
+      if (
+        typeof activeRide.gpsLock?.driverLat === 'number' &&
+        Number.isFinite(activeRide.gpsLock.driverLat) &&
+        typeof activeRide.gpsLock?.driverLng === 'number' &&
+        Number.isFinite(activeRide.gpsLock.driverLng)
+      ) {
+        return { lat: activeRide.gpsLock.driverLat, lng: activeRide.gpsLock.driverLng };
+      }
+    }
+    return userCoords ? { lat: userCoords.lat, lng: userCoords.lng } : null;
+  }, [
+    activeRide?.status,
+    activeRide?.gpsLock?.driverLat,
+    activeRide?.gpsLock?.driverLng,
+    mode,
+    userCoords,
+  ]);
+
   const baseCenter = useMemo(
-    () => originCoords ?? userCoords ?? defaultCenter,
-    [originCoords, userCoords, defaultCenter]
+    () => originCoords ?? liveVehicleCoords ?? defaultCenter,
+    [originCoords, liveVehicleCoords, defaultCenter]
   );
+
+  const prevBearingPosRef = useRef<MapLatLng | null>(null);
+  const [computedHeadingDeg, setComputedHeadingDeg] = useState<number>(0);
+
+  useEffect(() => {
+    const incomingHeading = userCoords?.headingDegrees;
+    if (typeof incomingHeading === 'number' && Number.isFinite(incomingHeading)) {
+      setComputedHeadingDeg(Math.round(((incomingHeading % 360) + 360) % 360));
+    }
+    const pos = liveVehicleCoords;
+    if (!pos) return;
+    const prev = prevBearingPosRef.current;
+    if (!prev) {
+      prevBearingPosRef.current = pos;
+      return;
+    }
+    const approxMeters = Math.hypot((pos.lat - prev.lat) * 111320, (pos.lng - prev.lng) * 111320);
+    if (approxMeters >= 4) {
+      if (typeof incomingHeading !== 'number' || !Number.isFinite(incomingHeading)) {
+        const toRad = (d: number) => (d * Math.PI) / 180;
+        const toDeg = (r: number) => (r * 180) / Math.PI;
+        const phi1 = toRad(prev.lat);
+        const phi2 = toRad(pos.lat);
+        const dLambda = toRad(pos.lng - prev.lng);
+        const y = Math.sin(dLambda) * Math.cos(phi2);
+        const x =
+          Math.cos(phi1) * Math.sin(phi2) -
+          Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda);
+        setComputedHeadingDeg(Math.round((toDeg(Math.atan2(y, x)) + 360) % 360));
+      }
+      prevBearingPosRef.current = pos;
+    }
+  }, [userCoords?.headingDegrees, liveVehicleCoords]);
 
   const [activeRideRouteCoords, setActiveRideRouteCoords] = useState<Array<[number, number]>>([]);
 
@@ -282,9 +338,12 @@ export function CityMapBackdrop({
         lineJoin: 'round',
       }).addTo(layer);
 
-      const routeKey = `${coords.length}:${coords[0][0].toFixed(4)},${coords[0][1].toFixed(
-        4
-      )}->${coords[coords.length - 1][0].toFixed(4)},${coords[coords.length - 1][1].toFixed(4)}`;
+      const routeKey =
+        activeRide?.status === 'active'
+          ? `ride:${activeRide.rideId}`
+          : `${coords.length}:${coords[0][0].toFixed(4)},${coords[0][1].toFixed(
+              4
+            )}->${coords[coords.length - 1][0].toFixed(4)},${coords[coords.length - 1][1].toFixed(4)}`;
 
       if (lastFittedRouteKeyRef.current !== routeKey) {
         lastFittedRouteKeyRef.current = routeKey;
@@ -295,8 +354,47 @@ export function CityMapBackdrop({
       }
     };
 
-    if (effectiveRouteCoords && effectiveRouteCoords.length >= 2) {
-      drawStreetPolylineAndFit(effectiveRouteCoords);
+    let coordsToDraw = effectiveRouteCoords;
+    const trimRouteBehindVehicle = (
+      route: Array<[number, number]>,
+      pos: MapLatLng
+    ): Array<[number, number]> => {
+      if (!route || route.length < 2) return route;
+      let closestIdx = 0;
+      let minDist = Infinity;
+      for (let i = 0; i < route.length; i++) {
+        const [lat, lng] = route[i];
+        const dist = Math.hypot(lat - pos.lat, lng - pos.lng);
+        if (dist < minDist) {
+          minDist = dist;
+          closestIdx = i;
+        }
+      }
+      // Advance past closestIdx if the vehicle is already closer to the next vertex along the route
+      let nextStartIdx = closestIdx + 1;
+      if (nextStartIdx >= route.length) {
+        return [[pos.lat, pos.lng], route[route.length - 1]];
+      }
+      const remaining = route.slice(nextStartIdx);
+      if (remaining.length === 0) {
+        return [[pos.lat, pos.lng], route[route.length - 1]];
+      }
+      return [[pos.lat, pos.lng], ...remaining];
+    };
+
+    const activeVehiclePos = liveVehicleCoords;
+    if (
+      activeRide?.status === 'active' &&
+      activeRide?.driverAcknowledged &&
+      activeVehiclePos &&
+      coordsToDraw &&
+      coordsToDraw.length >= 2
+    ) {
+      coordsToDraw = trimRouteBehindVehicle(coordsToDraw, activeVehiclePos);
+    }
+
+    if (coordsToDraw && coordsToDraw.length >= 2) {
+      drawStreetPolylineAndFit(coordsToDraw);
       return;
     }
 
@@ -341,7 +439,14 @@ export function CityMapBackdrop({
         dashArray: '8 8',
       }).addTo(layer);
     }
-  }, [effectiveRouteCoords, originCoords, destinationCoords, activeRide]);
+  }, [
+    effectiveRouteCoords,
+    originCoords,
+    destinationCoords,
+    activeRide,
+    liveVehicleCoords?.lat,
+    liveVehicleCoords?.lng,
+  ]);
 
   // Draw Origin, Destination, User GPS & Active Ride Pins
   useEffect(() => {
@@ -460,7 +565,7 @@ export function CityMapBackdrop({
         );
       }
 
-      const motoPoint = userCoords ?? (
+      const motoPoint = liveVehicleCoords ?? (
         typeof activeRide.pickupLat === 'number' && typeof activeRide.pickupLng === 'number'
           ? { lat: activeRide.pickupLat, lng: activeRide.pickupLng }
           : defaultCenter
@@ -800,6 +905,65 @@ export function CityMapBackdrop({
     >
       {/* Real OpenStreetMap Leaflet Canvas */}
       <div ref={mapContainerRef} className="w-full h-full z-0" />
+
+      {/* Compass & Cardinal Coordinates (N, S, E, O) Widget */}
+      {(() => {
+        const cardinalDirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+        const cardinalLabel = cardinalDirs[Math.round(((computedHeadingDeg % 360) + 360) % 360 / 45) % 8];
+        const coordSource = liveVehicleCoords ?? baseCenter;
+        const hasBottomBar =
+          (interactiveRouteMode && !activeRide) ||
+          (mode === 'driver' && !activeRide && Boolean(selectedDemandZone));
+        return (
+          <div
+            className={`absolute ${
+              hasBottomBar ? 'bottom-16' : 'bottom-4'
+            } left-3 z-[900] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl px-2.5 py-2 shadow-lg border border-[#FEF08A] text-xs font-mono flex items-center gap-2.5 pointer-events-auto`}
+          >
+            {/* Cardinal Rose N / S / E / O */}
+            <div
+              className="relative w-11 h-11 rounded-full bg-[#111827] border-2 border-[#FACC15] text-white shrink-0 flex items-center justify-center shadow-inner"
+              aria-label={`Brújula rumbo ${cardinalLabel} ${computedHeadingDeg} grados`}
+            >
+              <span className="absolute top-0.5 left-1/2 -translate-x-1/2 text-[8px] font-black text-[#FACC15] leading-none">
+                N
+              </span>
+              <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 text-[8px] font-bold text-slate-300 leading-none">
+                S
+              </span>
+              <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[8px] font-bold text-slate-300 leading-none">
+                E
+              </span>
+              <span className="absolute left-1 top-1/2 -translate-y-1/2 text-[8px] font-bold text-slate-300 leading-none">
+                O
+              </span>
+              <div
+                className="w-4 h-4 flex items-center justify-center transition-transform duration-300"
+                style={{ transform: `rotate(${computedHeadingDeg}deg)` }}
+              >
+                <div className="w-0 h-0 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-b-[11px] border-b-red-500 -translate-y-0.5" />
+              </div>
+            </div>
+
+            <div className="leading-tight">
+              <div className="font-extrabold text-[#111827] dark:text-white flex items-center gap-1.5 text-[11px]">
+                <span>
+                  Rumbo: {cardinalLabel} ({computedHeadingDeg}°)
+                </span>
+                <span className={gpsActive ? 'text-emerald-600 font-bold' : 'text-amber-600 font-bold'}>
+                  {gpsActive ? '● GPS' : '● Est.'}
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">
+                Lat: {coordSource.lat.toFixed(5)} · Lng: {coordSource.lng.toFixed(5)}
+              </div>
+              <div className="text-[9px] text-slate-400 font-semibold tracking-wider">
+                N · S · E · O
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Top Floating Location Bar */}
       <div className="absolute top-3 left-3 right-14 flex flex-wrap items-center justify-between gap-2 pointer-events-none z-[900]">

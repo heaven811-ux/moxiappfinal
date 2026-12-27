@@ -402,6 +402,8 @@ export function getRideGpsSnapshot(
     stationaryElapsedSeconds,
     stationaryRemainingSeconds,
     accumulatedDistanceMeters: Math.round(state.accumulatedDistanceMeters),
+    driverLat: state.driver?.lat ?? null,
+    driverLng: state.driver?.lng ?? null,
   };
 }
 

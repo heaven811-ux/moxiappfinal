@@ -229,6 +229,8 @@ export interface UsuarioRow {
   calificacion_promedio?: number;
   total_calificaciones?: number;
   total_viajes_completados?: number;
+  is_blocked?: boolean;
+  bloqueado?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1915,20 +1917,22 @@ export async function listAvailableVehiculos(
   }
 
   const sliced = rows.slice(0, effectiveMaxRows);
-  return Promise.all(
+  const enriched = await Promise.all(
     sliced.map(async (item) => {
       const [metrics, photo] = await Promise.all([
         getQuickTrustMetricsForUid(item.driver_uid),
         resolveUserVerifiedPhotoUrl(item.driver_uid, item.driver_photo),
       ]);
+      const avg = metrics.hasReviews ? metrics.ratingAvg : Number(item.rating_avg ?? 5);
       return {
         ...item,
         driver_photo: photo || item.driver_photo,
-        rating_avg: metrics.hasReviews ? metrics.ratingAvg : Number(item.rating_avg ?? 5),
+        rating_avg: avg,
         total_rides: Math.max(Number(item.total_rides ?? 0), metrics.completedRides),
       };
     })
   );
+  return enriched.filter((item) => !item.is_blocked && Number(item.rating_avg ?? 5) > 1.4);
 }
 
 export async function updateDriverVehicleGpsLocation(params: {
@@ -2029,6 +2033,16 @@ export async function setVehiculoAvailability(
     driverUser?.permiso_provisional_hasta ?? existing.permiso_provisional_hasta ?? null;
 
   if (isAvailable) {
+    const driverMetrics = await getQuickTrustMetricsForUid(driverUid).catch(() => null);
+    if (
+      Boolean(driverUser?.bloqueado) ||
+      Boolean(driverUser?.is_blocked) ||
+      (driverMetrics && driverMetrics.ratingAvg <= 1.4)
+    ) {
+      throw new Error(
+        'Cuenta suspendida por baja calificación (promedio 1 estrella). Contacta al Administrador.'
+      );
+    }
     if (existing.is_blocked) {
       throw new Error('Tu cuenta tiene bloqueos pendientes para conectarte.');
     }
@@ -2354,7 +2368,16 @@ export function buildKycApplicationView(
     estado_conductor: withSplit.estado_conductor,
     permiso_provisional_hasta: provisionalUntil,
     actualizado_para_revision: actualizadoParaRevision,
-    is_blocked: Boolean(v?.is_blocked),
+    is_blocked: Boolean(v?.is_blocked || u.is_blocked || u.bloqueado || u.account_status === 'RECHAZADO'),
+    bloqueado: Boolean(u.bloqueado || u.is_blocked || v?.is_blocked),
+    rating_avg:
+      typeof u.calificacion_promedio === 'number' && Number.isFinite(u.calificacion_promedio)
+        ? Number(u.calificacion_promedio)
+        : typeof u.rating_avg === 'number' && Number.isFinite(u.rating_avg)
+        ? Number(u.rating_avg)
+        : typeof v?.rating_avg === 'number' && Number.isFinite(v.rating_avg)
+        ? Number(v.rating_avg)
+        : 5.0,
     rejection_reason: u.rejection_reason || '',
     reviewed_by: u.reviewed_by || '',
     reviewed_at: u.reviewed_at || '',
@@ -5211,10 +5234,23 @@ async function getQuickTrustMetricsForUid(uid: string): Promise<{
   const userStoredCount = Number(userRow?.total_viajes_completados ?? 0);
   const userReviewsCount = Number(userRow?.total_calificaciones ?? reviews.length);
   const completedRides = Math.max(completedCount, userStoredCount, userReviewsCount);
-  if (reviews.length > 0) {
-    const sum = reviews.reduce((acc, item) => acc + Number(item.estrellas || 0), 0);
+
+  const isUnblockReset =
+    Boolean(userRow?.reviewed_at) &&
+    String(userRow?.rejection_reason || '').startsWith('Desbloqueado y reiniciado a 2.0');
+  const unblockMs = isUnblockReset && userRow?.reviewed_at ? Date.parse(userRow.reviewed_at) : 0;
+  const effectiveReviews =
+    isUnblockReset && Number.isFinite(unblockMs) && unblockMs > 0
+      ? reviews.filter((r) => {
+          const ts = Date.parse(r.fecha || r.created_at || '');
+          return Number.isFinite(ts) && ts > unblockMs;
+        })
+      : reviews;
+
+  if (effectiveReviews.length > 0) {
+    const sum = effectiveReviews.reduce((acc, item) => acc + Number(item.estrellas || 0), 0);
     return {
-      ratingAvg: Number((sum / reviews.length).toFixed(2)),
+      ratingAvg: Number((sum / effectiveReviews.length).toFixed(2)),
       completedRides,
       hasReviews: true,
     };
@@ -5231,7 +5267,7 @@ async function getQuickTrustMetricsForUid(uid: string): Promise<{
   return {
     ratingAvg: fallbackAvg,
     completedRides,
-    hasReviews: false,
+    hasReviews: isUnblockReset,
   };
 }
 
@@ -5848,6 +5884,18 @@ export async function startViajeByPlate(params: {
     accountStatus: passenger.account_status,
     role: passenger.role,
   });
+  if (
+    passenger.bloqueado ||
+    passenger.is_blocked ||
+    (typeof passenger.rating_avg === 'number' && passenger.rating_avg <= 1.4) ||
+    (typeof passenger.calificacion_promedio === 'number' && passenger.calificacion_promedio <= 1.4)
+  ) {
+    const err = new Error(
+      'Cuenta suspendida por baja calificación (1 estrella o menos). Contacta al Administrador.'
+    );
+    (err as Error & { statusCode?: number }).statusCode = 403;
+    throw err;
+  }
   if (passengerSplitStatus === 'BLOQUEADO') {
     const err = new Error(
       'Tu perfil de Pasajero está bloqueado por el Administrador. Contacta a Soporte Moxi.'
@@ -6082,6 +6130,18 @@ export async function requestMapRide(params: {
     accountStatus: passenger.account_status,
     role: passenger.role,
   });
+  if (
+    passenger.bloqueado ||
+    passenger.is_blocked ||
+    (typeof passenger.rating_avg === 'number' && passenger.rating_avg <= 1.4) ||
+    (typeof passenger.calificacion_promedio === 'number' && passenger.calificacion_promedio <= 1.4)
+  ) {
+    const err = new Error(
+      'Cuenta suspendida por baja calificación (1 estrella o menos). Contacta al Administrador.'
+    );
+    (err as Error & { statusCode?: number }).statusCode = 403;
+    throw err;
+  }
   if (passengerSplitStatus === 'BLOQUEADO') {
     const err = new Error(
       'Tu perfil de Pasajero está bloqueado por el Administrador. Contacta a Soporte Moxi.'
@@ -7587,51 +7647,122 @@ export async function submitViajeReview(params: {
 
   // Recalculate `calificacion_promedio` and increment `total_calificaciones` (+1 on new rating) in `usuarios`
   const allReviewsForEvaluado = await listCalificacionesForEvaluado(evaluadoUid);
-  if (allReviewsForEvaluado.length > 0) {
-    const sum = allReviewsForEvaluado.reduce((acc, r) => acc + Number(r.estrellas || 0), 0);
-    const avg = Number((sum / allReviewsForEvaluado.length).toFixed(2));
+  const isEvaluadoUnblockReset =
+    Boolean(evaluadoUserBefore?.reviewed_at) &&
+    String(evaluadoUserBefore?.rejection_reason || '').startsWith('Desbloqueado y reiniciado a 2.0');
+  const unblockResetMs =
+    isEvaluadoUnblockReset && evaluadoUserBefore?.reviewed_at
+      ? Date.parse(evaluadoUserBefore.reviewed_at)
+      : 0;
+  const effectiveReviewsForAvg =
+    isEvaluadoUnblockReset && Number.isFinite(unblockResetMs) && unblockResetMs > 0
+      ? allReviewsForEvaluado.filter((r) => {
+          const ts = Date.parse(r.fecha || r.created_at || '');
+          return Number.isFinite(ts) && ts > unblockResetMs;
+        })
+      : allReviewsForEvaluado;
+
+  if (effectiveReviewsForAvg.length > 0) {
+    const sum = effectiveReviewsForAvg.reduce((acc, r) => acc + Number(r.estrellas || 0), 0);
+    const avg = Number((sum / effectiveReviewsForAvg.length).toFixed(2));
     const prevTotal = Number(evaluadoUserBefore?.total_calificaciones ?? 0);
     const nextTotal = hadExistingReviewForRole
       ? Math.max(prevTotal, allReviewsForEvaluado.length)
       : Math.max(prevTotal + 1, allReviewsForEvaluado.length);
 
-    let userRatingErr = (
-      await sb
+    const shouldBlock = avg <= 1.4;
+    const blockReason = 'Cuenta suspendida automáticamente por baja calificación (promedio 1 estrella).';
+
+    const updateCandidates: Array<Record<string, unknown>> = [
+      {
+        calificacion_promedio: avg,
+        total_calificaciones: nextTotal,
+        rating_avg: avg,
+        updated_at: nowIso,
+        ...(shouldBlock
+          ? {
+              bloqueado: true,
+              is_blocked: true,
+              account_status: 'RECHAZADO',
+              estado_pasajero: 'BLOQUEADO',
+              estado_conductor: 'BLOQUEADO_CONDUCTOR',
+              rejection_reason: blockReason,
+            }
+          : {}),
+      },
+      {
+        rating_avg: avg,
+        updated_at: nowIso,
+        ...(shouldBlock
+          ? {
+              bloqueado: true,
+              account_status: 'RECHAZADO',
+              estado_pasajero: 'BLOQUEADO',
+              estado_conductor: 'BLOQUEADO_CONDUCTOR',
+              rejection_reason: blockReason,
+            }
+          : {}),
+      },
+      {
+        rating_avg: avg,
+        updated_at: nowIso,
+        ...(shouldBlock
+          ? {
+              is_blocked: true,
+              account_status: 'RECHAZADO',
+              rejection_reason: blockReason,
+            }
+          : {}),
+      },
+      {
+        rating_avg: avg,
+        updated_at: nowIso,
+        ...(shouldBlock
+          ? {
+              account_status: 'RECHAZADO',
+              rejection_reason: blockReason,
+            }
+          : {}),
+      },
+    ];
+
+    for (const candidate of updateCandidates) {
+      const { error: uErr } = await sb
         .from('usuarios')
+        .update(candidate)
+        .eq('uid', evaluadoUid);
+      if (!uErr) break;
+      if (!isMissingColumnSelectError(uErr) && !isMissingUsuarioRatingColError(uErr)) {
+        console.warn('[usuarios.ratingUpdate]', uErr.message);
+        break;
+      }
+    }
+
+    if (shouldBlock) {
+      await sb
+        .from('vehiculos_documentos')
         .update({
-          calificacion_promedio: avg,
-          total_calificaciones: nextTotal,
+          is_blocked: true,
+          is_available: false,
+          verification_status: 'RECHAZADO',
           rating_avg: avg,
           updated_at: nowIso,
         })
-        .eq('uid', evaluadoUid)
-    ).error;
+        .eq('driver_uid', evaluadoUid);
 
-    if (userRatingErr && isMissingUsuarioRatingColError(userRatingErr)) {
-      userRatingErr = (
-        await sb
-          .from('usuarios')
-          .update({
-            calificacion_promedio: avg,
-            total_calificaciones: nextTotal,
-            updated_at: nowIso,
-          })
-          .eq('uid', evaluadoUid)
-      ).error;
-    }
-    if (userRatingErr && isMissingUsuarioRatingColError(userRatingErr)) {
-      userRatingErr = (
-        await sb
-          .from('usuarios')
-          .update({ rating_avg: avg, updated_at: nowIso })
-          .eq('uid', evaluadoUid)
-      ).error;
-    }
-    if (userRatingErr && !isMissingUsuarioRatingColError(userRatingErr)) {
-      console.warn('[usuarios.ratingUpdate]', userRatingErr.message);
-    }
-
-    if (evaluadoUid === existing.driver_uid) {
+      try {
+        await createNotification({
+          destinatarioUid: evaluadoUid,
+          remitenteUid: 'system',
+          remitenteRol: 'SISTEMA',
+          titulo: 'Cuenta suspendida por baja calificación',
+          mensaje:
+            'Tu promedio de calificación bajó a 1 estrella (<= 1.4). Tu cuenta fue suspendida indefinidamente de forma automática hasta que el Administrador la desbloquee.',
+        });
+      } catch {
+        // Ignore non-critical notification write failure
+      }
+    } else if (evaluadoUid === existing.driver_uid) {
       const { error: vehRatingErr } = await sb
         .from('vehiculos_documentos')
         .update({ rating_avg: avg, updated_at: nowIso })
@@ -10749,6 +10880,129 @@ export async function admitirUsuarioAdmin(params: {
   const authRole = resolveAuthorityRoleSync(finalUser, authSnapshot);
   return buildKycApplicationView(finalUser, refreshedVeh, authRole);
 }
+
+export async function desbloquearYRestaurarUsuarioAdmin(params: {
+  targetUid: string;
+  reviewerEmail: string;
+}) {
+  const cleanUid = (params.targetUid || '').trim();
+  const sb = getSupabaseAdmin();
+  const existing = await getUsuarioByUid(cleanUid);
+  if (!existing) return null;
+
+  const nowIso = new Date().toISOString();
+  const unblockReason = 'Desbloqueado y reiniciado a 2.0 estrellas por el administrador';
+  const candidates: Array<Record<string, unknown>> = [
+    {
+      bloqueado: false,
+      is_blocked: false,
+      account_status: 'APROBADO',
+      estado_pasajero: 'ACTIVO',
+      estado_conductor:
+        existing.role === 'driver' || existing.role === 'both' ? 'APROBADO' : existing.estado_conductor,
+      rating_avg: 2.0,
+      calificacion_promedio: 2.0,
+      rejection_reason: unblockReason,
+      reviewed_by: params.reviewerEmail,
+      reviewed_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      bloqueado: false,
+      account_status: 'APROBADO',
+      estado_pasajero: 'ACTIVO',
+      estado_conductor:
+        existing.role === 'driver' || existing.role === 'both' ? 'APROBADO' : existing.estado_conductor,
+      rating_avg: 2.0,
+      calificacion_promedio: 2.0,
+      rejection_reason: unblockReason,
+      reviewed_by: params.reviewerEmail,
+      reviewed_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      is_blocked: false,
+      account_status: 'APROBADO',
+      estado_pasajero: 'ACTIVO',
+      estado_conductor:
+        existing.role === 'driver' || existing.role === 'both' ? 'APROBADO' : existing.estado_conductor,
+      rating_avg: 2.0,
+      calificacion_promedio: 2.0,
+      rejection_reason: unblockReason,
+      reviewed_by: params.reviewerEmail,
+      reviewed_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      account_status: 'APROBADO',
+      rating_avg: 2.0,
+      calificacion_promedio: 2.0,
+      rejection_reason: unblockReason,
+      reviewed_by: params.reviewerEmail,
+      reviewed_at: nowIso,
+      updated_at: nowIso,
+    },
+    {
+      account_status: 'APROBADO',
+      rating_avg: 2.0,
+      rejection_reason: unblockReason,
+      reviewed_by: params.reviewerEmail,
+      reviewed_at: nowIso,
+      updated_at: nowIso,
+    },
+  ];
+
+  let updatedUser: UsuarioRow | null = null;
+  let lastErrorMsg = '';
+  for (const candidate of candidates) {
+    const { data, error } = await sb
+      .from('usuarios')
+      .update(candidate)
+      .eq('uid', cleanUid)
+      .select(USUARIOS_CORE_COLS)
+      .single();
+    if (!error && data) {
+      updatedUser = data as UsuarioRow;
+      break;
+    }
+    lastErrorMsg = error?.message || lastErrorMsg;
+    if (error && !isMissingColumnSelectError(error) && !isMissingUsuarioRatingColError(error)) {
+      throw new Error(error.message || 'No se pudo desbloquear el usuario.');
+    }
+  }
+
+  if (!updatedUser) {
+    throw new Error(lastErrorMsg || 'No se pudo desbloquear el usuario.');
+  }
+
+  await sb
+    .from('vehiculos_documentos')
+    .update({
+      is_blocked: false,
+      verification_status: 'APROBADO',
+      rating_avg: 2.0,
+      updated_at: nowIso,
+    })
+    .eq('driver_uid', cleanUid);
+
+  try {
+    await createNotification({
+      destinatarioUid: cleanUid,
+      remitenteUid: 'system',
+      remitenteRol: 'ADMIN',
+      titulo: 'Cuenta desbloqueada por el Administrador',
+      mensaje:
+        'Tu cuenta fue desbloqueada y tu calificación promedio quedó en 2.0 estrellas (semáforo rojo). Cuida tus calificaciones: si vuelves a bajar a 1 estrella, el sistema volverá a suspenderte automáticamente.',
+    });
+  } catch {
+    // Ignore non-critical notification write failure
+  }
+
+  const veh = await getVehiculoByDriverUid(cleanUid, existing.active_plate);
+  const authInfo = await getUserAuthorityRole(cleanUid);
+  return buildKycApplicationView(updatedUser, veh, authInfo.authorityRole);
+}
+
 
 
 

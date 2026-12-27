@@ -68,6 +68,7 @@ import {
   adminDeleteUserKycPhoto,
   adminUpdateUserAndPhotos,
   admitirUsuarioApi,
+  desbloquearUsuarioApi,
   executeAdminTestingReset,
   fetchAdminDirectUsuarios,
   fetchAdminKycApplications,
@@ -91,6 +92,7 @@ import {
 } from '../lib/kycClient';
 import { fetchOfficialTariff, getBrowserSupabaseClient } from '../lib/supabaseService';
 import { clearBrowserTestStoragePreservingSession } from '../lib/firebase';
+import { ReliabilityNameTag } from './ReliabilityBadge';
 
 const ROLE_LABELS: Record<string, string> = {
   passenger: 'Pasajero',
@@ -676,12 +678,6 @@ export function AdminPanel({
   }, [loadModerators]);
 
   useEffect(() => {
-    if (adminTab === 'team' && isAdminGeneral) {
-      void loadModerators();
-    }
-  }, [adminTab, isAdminGeneral, loadModerators]);
-
-  useEffect(() => {
     if (!checkingStatus && !isAdminGeneral && (adminTab === 'metas' || adminTab === 'team')) {
       setAdminTab('kyc');
     }
@@ -936,6 +932,13 @@ export function AdminPanel({
   useEffect(() => {
     void loadDirectUsers();
   }, [loadDirectUsers]);
+
+  useEffect(() => {
+    if (adminTab === 'team' && isAdminGeneral) {
+      void loadModerators();
+      void loadDirectUsers();
+    }
+  }, [adminTab, isAdminGeneral, loadModerators, loadDirectUsers]);
 
   useEffect(() => {
     void loadSupportTickets();
@@ -1402,6 +1405,26 @@ export function AdminPanel({
       );
     } finally {
       setAdmittingUid(null);
+    }
+  };
+
+  const [unlockingUid, setUnlockingUid] = useState<string | null>(null);
+
+  const handleDesbloquearUsuario = async (target: KycApplicationRecord) => {
+    if (unlockingUid) return;
+    setErrorMsg(null);
+    setActionSuccess(null);
+    setUnlockingUid(target.uid);
+    try {
+      const updated = await desbloquearUsuarioApi(target.uid);
+      setDirectUsers((prev) => prev.map((item) => (item.uid === target.uid ? updated : item)));
+      setApplications((prev) => prev.map((item) => (item.uid === target.uid ? updated : item)));
+      setActionSuccess(`Usuario ${target.full_name} desbloqueado y restaurado a 2.0 ⭐ correctamente.`);
+      void Promise.all([loadApplications(), loadDirectUsers()]);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'No se pudo desbloquear el usuario.');
+    } finally {
+      setUnlockingUid(null);
     }
   };
 
@@ -2609,7 +2632,7 @@ export function AdminPanel({
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                   <div className="space-y-2.5 flex-1">
                     <div className="flex flex-wrap items-center gap-2.5">
-                      <h2 className="text-lg font-bold text-[#121619]">{app.full_name}</h2>
+                      <ReliabilityNameTag name={app.full_name} ratingAvg={app.rating_avg} />
                       <span
                         className={`text-xs font-semibold px-2.5 py-1 rounded-lg border ${statusColor}`}
                       >
@@ -2771,6 +2794,22 @@ export function AdminPanel({
                         <Lock className="w-3.5 h-3.5" />
                         Cuenta protegida
                       </span>
+                    )}
+                    {(app.is_blocked ||
+                      app.bloqueado ||
+                      (typeof app.rating_avg === 'number' && app.rating_avg <= 1.4) ||
+                      app.account_status === 'RECHAZADO') && (
+                      <button
+                        type="button"
+                        disabled={unlockingUid === app.uid}
+                        onClick={() => void handleDesbloquearUsuario(app)}
+                        className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white inline-flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+                      >
+                        <UserCheck className="w-4 h-4 shrink-0" />
+                        {unlockingUid === app.uid
+                          ? 'Desbloqueando...'
+                          : 'Desbloquear usuario (2.0 ⭐)'}
+                      </button>
                     )}
                     <button
                       type="button"
@@ -3614,7 +3653,7 @@ export function AdminPanel({
                       <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                         <div className="space-y-2.5 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-lg font-bold text-[#111827]">{u.full_name}</h3>
+                            <ReliabilityNameTag name={u.full_name} ratingAvg={u.rating_avg} />
                             <span
                               className={`text-xs font-mono-tabular font-bold px-2.5 py-1 rounded-lg border ${passengerBadgeStyle}`}
                             >
@@ -3772,6 +3811,20 @@ export function AdminPanel({
                               <Lock className="w-3.5 h-3.5" />
                               Cuenta protegida
                             </span>
+                          )}
+
+                          {(u.is_blocked ||
+                            u.bloqueado ||
+                            (u.rating_avg !== undefined && u.rating_avg <= 1.4) ||
+                            u.account_status === 'RECHAZADO') && (
+                            <button
+                              type="button"
+                              disabled={unlockingUid === u.uid}
+                              onClick={() => void handleDesbloquearUsuario(u)}
+                              className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-bold text-white inline-flex items-center justify-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+                            >
+                              🔓 Desbloquear usuario (Restaurar 2.0 ⭐)
+                            </button>
                           )}
 
                           <button
@@ -5425,7 +5478,7 @@ export function AdminPanel({
                     <div key={mod.uid} className="rounded-xl border border-slate-200 bg-[#F8F9FB] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                       <div className="space-y-1 min-w-0">
                         <div className="text-sm font-bold text-[#111827] flex flex-wrap items-center gap-2">
-                          <span>{mod.full_name}</span>
+                          <ReliabilityNameTag name={mod.full_name} ratingAvg={mod.rating_avg} compact />
                           {memberAuth !== 'USER' && <AuthorityBadge authority={memberAuth} />}
                         </div>
                         <div className="text-xs text-slate-600 font-mono-tabular">
@@ -5491,6 +5544,94 @@ export function AdminPanel({
             )}
           </div>
 
+          {/* Blocked Users & Low-Rating Suspension Management inside Equipo y Roles */}
+          {(() => {
+            const seenUids = new Set<string>();
+            const combinedUsers = [...directUsers, ...applications].filter((item) => {
+              if (!item.uid || seenUids.has(item.uid)) return false;
+              seenUids.add(item.uid);
+              return true;
+            });
+            const blockedUsers = combinedUsers.filter(
+              (u) =>
+                Boolean(u.bloqueado || u.is_blocked) ||
+                (typeof u.rating_avg === 'number' && u.rating_avg <= 1.4) ||
+                u.account_status === 'RECHAZADO' ||
+                u.estado_pasajero === 'BLOQUEADO' ||
+                u.estado_conductor === 'BLOQUEADO_CONDUCTOR'
+            );
+            return (
+              <div className="bg-white border-2 border-red-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-sm">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <h2 className="text-base font-bold text-red-900 flex items-center gap-2">
+                      <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+                      Usuarios bloqueados y Semáforo de Confiabilidad ({blockedUsers.length})
+                    </h2>
+                    <p className="text-xs text-slate-600">
+                      Cuentas suspendidas por baja calificación (≤ 1.4 ⭐) o bloqueo administrativo. Al pulsar <strong>Desbloquear usuario</strong> se levanta el bloqueo y su calificación promedio se reinicia exactamente a <strong>2.0 ⭐ (Semáforo Rojo)</strong>; si vuelve a caer a 1 ⭐ en futuros viajes, se bloqueará automáticamente.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={loadingDirectUsers}
+                    onClick={() => void loadDirectUsers()}
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-[#111827] inline-flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingDirectUsers ? 'animate-spin' : ''}`} />
+                    Actualizar lista
+                  </button>
+                </div>
+
+                {loadingDirectUsers && blockedUsers.length === 0 ? (
+                  <div className="py-6 text-center text-xs text-slate-500">
+                    Consultando usuarios bloqueados en Supabase...
+                  </div>
+                ) : blockedUsers.length === 0 ? (
+                  <div className="py-6 px-4 text-center text-xs font-medium text-emerald-800 bg-emerald-50 rounded-xl border border-emerald-200">
+                    No hay usuarios bloqueados por calificación o suspensión en este momento.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {blockedUsers.map((bu) => (
+                      <div
+                        key={`blocked-${bu.uid}`}
+                        className="rounded-xl border border-red-200 bg-red-50/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <ReliabilityNameTag name={bu.full_name} ratingAvg={bu.rating_avg} compact />
+                            <span className="px-2 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-bold">
+                              {ROLE_LABELS[bu.role] || bu.role}
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-700 font-mono-tabular">
+                            CC: {bu.document_number || 'N/A'} · Tel: {bu.phone || 'N/A'}
+                            {bu.plate ? ` · Placa: ${bu.plate}` : ''}
+                          </div>
+                          {bu.rejection_reason && (
+                            <p className="text-xs text-red-800 font-medium">
+                              Motivo: {bu.rejection_reason}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={unlockingUid === bu.uid}
+                          onClick={() => void handleDesbloquearUsuario(bu)}
+                          className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-sm disabled:opacity-50"
+                        >
+                          <UserCheck className="w-4 h-4" />
+                          {unlockingUid === bu.uid ? 'Desbloqueando...' : 'Desbloquear usuario'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           <div className="bg-white border border-[#FEF08A] rounded-2xl p-5 sm:p-6 space-y-4 shadow-sm">
             <div className="space-y-1">
               <h2 className="text-base font-bold text-[#111827] flex items-center gap-2">
@@ -5537,7 +5678,7 @@ export function AdminPanel({
                       <div key={u.uid} className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                         <div className="space-y-1 min-w-0">
                           <div className="text-sm font-bold text-[#111827] flex flex-wrap items-center gap-2">
-                            <span>{u.full_name}</span>
+                            <ReliabilityNameTag name={u.full_name} ratingAvg={u.rating_avg} compact />
                             {targetAuth !== 'USER' && <AuthorityBadge authority={targetAuth} />}
                           </div>
                           <div className="text-xs text-slate-600 font-mono-tabular">

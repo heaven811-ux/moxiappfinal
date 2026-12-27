@@ -36,6 +36,7 @@ import {
   formatCop,
   formatProvisionalDateEs,
   hasActiveProvisionalPermission,
+  isLowRatingBlocked,
   isProvisionalPermissionExpired,
   KYC_DOC_LABELS,
   type KycDocType,
@@ -69,6 +70,7 @@ import { CompletedReceipt, LiveTaximeter } from './LiveTaximeter';
 import { LiveCameraCapture } from './LiveCameraCapture';
 import { LivePlateCameraModal } from './LivePlateCameraModal';
 import { CommissionWalletCard, PaymentConfirmationCard, PlatformLockScreen } from './NequiLockPanel';
+import { ReliabilityNameTag } from './ReliabilityBadge';
 import {
   formatTrustBadgeText,
   type ReputationTargetPreview,
@@ -160,7 +162,11 @@ export function DriverConsole({
   const [mapReleaseError, setMapReleaseError] = useState<string | null>(null);
   const gps = useContinuousGps({ enabled: true });
   const driverCoords = gps.coords
-    ? { lat: gps.coords.lat, lng: gps.coords.lng }
+    ? {
+        lat: gps.coords.lat,
+        lng: gps.coords.lng,
+        headingDegrees: gps.coords.headingDegrees,
+      }
     : null;
   const gpsCoordsRef = useRef(gps.coords);
   const lastLocationSyncMsRef = useRef<number>(0);
@@ -349,7 +355,18 @@ export function DriverConsole({
     const timer = window.setInterval(() => {
       void syncDriverVehicleLocation(null, true);
     }, intervalMs);
-    return () => window.clearInterval(timer);
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void syncDriverVehicleLocation(null, true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
   }, [shouldBroadcastLocation, isActivelyRiding, syncDriverVehicleLocation]);
 
   const loadDemandRadar = useCallback(async () => {
@@ -721,7 +738,17 @@ export function DriverConsole({
           (recentCompletedRide.status as string) === 'FINALIZADO')
     );
 
+  const isSuspendedByLowRating =
+    isLowRatingBlocked(userProfile) ||
+    (typeof driverPlate?.ratingAvg === 'number' && driverPlate.ratingAvg <= 1.4);
+
   const handleToggleAvailability = async () => {
+    if (isSuspendedByLowRating && !isDriverOnline) {
+      setErrorMsg(
+        'Cuenta suspendida por baja calificación (1 estrella o menos). Contacta al Administrador.'
+      );
+      return;
+    }
     if (hasPendingUnratedRide) {
       setErrorMsg(
         'Tienes un viaje finalizado pendiente por calificar. Envía las estrellas y comentario al pasajero antes de conectarte.'
@@ -752,6 +779,52 @@ export function DriverConsole({
       setToggling(false);
     }
   };
+
+  if (isSuspendedByLowRating && !activeRide && !hasPendingUnratedRide) {
+    return (
+      <section className="max-w-xl mx-auto px-4 sm:px-6 py-8 sm:py-12">
+        <div className="bg-white border-2 border-red-400 rounded-3xl p-6 sm:p-8 shadow-md space-y-4">
+          <div className="flex items-start gap-3">
+            <div className="w-12 h-12 rounded-2xl bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+              <XCircle className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5 min-w-0">
+              <span className="inline-block px-2.5 py-0.5 rounded-md bg-red-600 text-white text-[11px] font-bold">
+                CUENTA SUSPENDIDA · 1⭐
+              </span>
+              <h2 className="font-display text-lg font-bold text-red-900">
+                Cuenta suspendida por baja calificación
+              </h2>
+              <p className="text-xs text-red-800 leading-relaxed">
+                {userProfile.rejectionReason ||
+                  'Tu calificación promedio cayó a 1.4 estrellas o menos, por lo que tu cuenta quedó suspendida indefinidamente y no puedes aceptar viajes. Comunícate con el Administrador para revisión y desbloqueo.'}
+              </p>
+            </div>
+          </div>
+          <ReliabilityNameTag
+            name={userProfile.fullName}
+            ratingAvg={driverPlate?.ratingAvg ?? userProfile.ratingAvg}
+          />
+          <button
+            type="button"
+            disabled={checkingApproval}
+            onClick={async () => {
+              setCheckingApproval(true);
+              try {
+                await Promise.all([onProfileUpdated(), onPlateUpdated()]);
+              } finally {
+                setCheckingApproval(false);
+              }
+            }}
+            className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] text-[#111827] text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${checkingApproval ? 'animate-spin' : ''}`} />
+            {checkingApproval ? 'Consultando estado...' : 'Verificar si ya fui desbloqueado'}
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   if (driverPlate?.isBlocked && !activeRide && !hasPendingUnratedRide) {
     return (
@@ -907,10 +980,11 @@ export function DriverConsole({
                       <User className="w-7 h-7" />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5">
-                        <h2 className="font-display text-base sm:text-lg font-bold text-[#111827] group-hover:underline">
-                          Nuevo pasajero solicitando viaje
-                        </h2>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <ReliabilityNameTag
+                          name="Nuevo pasajero solicitando viaje"
+                          ratingAvg={activeRide.passengerRatingAvg}
+                        />
                         <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                       </div>
                       <div className="flex items-center gap-2 flex-wrap">
@@ -1008,7 +1082,13 @@ export function DriverConsole({
                     typeof targetLng === 'number' &&
                     Number.isFinite(targetLng);
                   if (!hasCoords) return null;
-                  const wazeUrl = `https://waze.com/ul?ll=${targetLat},${targetLng}&navigate=yes`;
+                  const fromParam =
+                    driverCoords &&
+                    Number.isFinite(driverCoords.lat) &&
+                    Number.isFinite(driverCoords.lng)
+                      ? `&from=${driverCoords.lat},${driverCoords.lng}`
+                      : '';
+                  const wazeUrl = `https://waze.com/ul?ll=${targetLat},${targetLng}${fromParam}&navigate=yes`;
                   const label = isEnCurso ? 'Seguir ruta en Waze' : 'Ir al pasajero en Waze';
                   const subLabel = isEnCurso
                     ? activeRide.destinationLabel || 'Destino trazado en el mapa'
@@ -1018,6 +1098,7 @@ export function DriverConsole({
                       href={wazeUrl}
                       target="_blank"
                       rel="noopener noreferrer"
+                      onClick={() => void syncDriverVehicleLocation(null, true)}
                       className={`w-full min-h-[52px] px-4 py-3 rounded-2xl border-2 flex items-center justify-between gap-3 font-bold text-sm transition-colors shadow-sm ${
                         isNightMode
                           ? 'bg-[#0C2D48] border-[#33CCFF] text-white hover:bg-[#113D61]'
@@ -1087,10 +1168,11 @@ export function DriverConsole({
                       className="w-12 h-12 rounded-2xl object-cover bg-slate-100 border border-slate-200 shrink-0"
                     />
                     <div className="min-w-0">
-                      <h2 className={`text-base font-bold truncate ${isNightMode ? 'text-white' : 'text-[#111827]'}`}>
-                        {userProfile.fullName}
-                      </h2>
-                      <div className={`text-xs ${isNightMode ? 'text-[#CBD5E1]' : 'text-slate-500'}`}>
+                      <ReliabilityNameTag
+                        name={userProfile.fullName}
+                        ratingAvg={driverPlate?.ratingAvg ?? userProfile.ratingAvg}
+                      />
+                      <div className={`text-xs mt-1 ${isNightMode ? 'text-[#CBD5E1]' : 'text-slate-500'}`}>
                         {driverPlate
                           ? `Piloto ${driverPlate.driverBadgeCode} · ${driverPlate.totalRides} viajes`
                           : userProfile.city}

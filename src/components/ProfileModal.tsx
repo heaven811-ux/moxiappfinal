@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   getRequiredKycDocsForRole,
+  isLowRatingBlocked,
   KYC_DOC_LABELS,
   type KycDocType,
   type KycStorageFileEntry,
@@ -27,6 +28,7 @@ import { getMyPlate, getPlateByCode, getUserKycDocsFull, createSupportTicket } f
 import { replaceMyKycPhoto } from '../lib/kycClient';
 import { clearBrowserTestStoragePreservingSession } from '../lib/firebase';
 import { LiveCameraCapture } from './LiveCameraCapture';
+import { ReliabilityBadge, ReliabilityNameTag } from './ReliabilityBadge';
 
 const DOC_CAPTURE_META: Record<
   KycDocType,
@@ -259,7 +261,10 @@ export function ProfileModal({
         <div className="px-5 sm:px-6 pt-5 pb-3.5 border-b border-slate-100 flex items-center justify-between shrink-0 bg-white">
           <div>
             <h2 className="font-display text-xl font-bold text-[#111827]">Mi Perfil Moxi</h2>
-            <p className="text-xs text-slate-500">
+            <div className="mt-1">
+              <ReliabilityNameTag name={fullName} ratingAvg={userProfile.ratingAvg} compact />
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
               {userProfile.email || (userProfile.phone ? `+57 ${userProfile.phone}` : 'Cuenta celular Moxi')}
             </p>
           </div>
@@ -285,7 +290,7 @@ export function ProfileModal({
                 <div className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide text-[#FACC15] leading-tight">
                   Tu calificación Moxi
                 </div>
-                <div className="flex items-baseline gap-1.5 mt-1">
+                <div className="flex items-center gap-2 mt-1 flex-wrap">
                   <span className="font-mono-tabular text-2xl sm:text-3xl font-extrabold text-white leading-none">
                     {(typeof userProfile.ratingAvg === 'number' && Number.isFinite(userProfile.ratingAvg)
                       ? userProfile.ratingAvg
@@ -293,6 +298,7 @@ export function ProfileModal({
                     ).toFixed(1)}
                   </span>
                   <span className="text-sm font-bold text-[#FACC15]">★</span>
+                  <ReliabilityBadge ratingAvg={userProfile.ratingAvg} compact />
                 </div>
               </div>
             </div>
@@ -311,6 +317,17 @@ export function ProfileModal({
               </div>
             </div>
           </div>
+
+          {isLowRatingBlocked(userProfile) && (
+            <div className="rounded-2xl bg-red-50 border-2 border-red-300 px-3.5 py-3 text-xs text-red-900 space-y-1">
+              <div className="font-extrabold text-red-800">
+                🚨 Cuenta suspendida por baja calificación (1⭐ o menos)
+              </div>
+              <p className="leading-relaxed">
+                Tu cuenta quedó suspendida indefinidamente por baja calificación promedio y no podrás solicitar ni aceptar viajes hasta que el Administrador la desbloquee.
+              </p>
+            </div>
+          )}
 
           <div className="rounded-xl bg-[#FFFBEB] border border-[#FEF08A] px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs">
             <span className="text-slate-600 font-medium">Estados de cuenta</span>

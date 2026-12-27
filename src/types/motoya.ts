@@ -334,6 +334,8 @@ export interface UserProfile {
   ratingAvg?: number;
   totalReviews?: number;
   totalCompletedRides?: number;
+  isBlocked?: boolean;
+  bloqueado?: boolean;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -418,6 +420,8 @@ export interface RideGpsSnapshot {
   stationaryElapsedSeconds: number;
   stationaryRemainingSeconds: number;
   accumulatedDistanceMeters?: number;
+  driverLat?: number | null;
+  driverLng?: number | null;
 }
 
 export interface DemandHeatmapZone {
@@ -1195,3 +1199,71 @@ export function formatProvisionalDateEs(iso?: string | null): string {
   });
 }
 
+export interface ReliabilitySemaphore {
+  level: 'verde' | 'amarillo' | 'rojo' | 'suspendido';
+  label: string;
+  borderColor: string;
+  bgColor: string;
+  textColor: string;
+  emoji: string;
+}
+
+export function isLowRatingBlocked(input?: {
+  ratingAvg?: number | null;
+  isBlocked?: boolean | null;
+  bloqueado?: boolean | null;
+  rejectionReason?: string | null;
+}): boolean {
+  if (!input) return false;
+  const avg = typeof input.ratingAvg === 'number' && Number.isFinite(input.ratingAvg) ? input.ratingAvg : null;
+  if (avg !== null && avg <= 1.4) return true;
+  if (
+    (input.isBlocked || input.bloqueado) &&
+    String(input.rejectionReason || '').toLowerCase().includes('baja calificación')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function getReliabilitySemaphore(ratingAvg?: number | null): ReliabilitySemaphore {
+  const avg = typeof ratingAvg === 'number' && Number.isFinite(ratingAvg) ? ratingAvg : 5.0;
+  if (avg <= 1.4) {
+    return {
+      level: 'suspendido',
+      label: 'Suspendido (1⭐)',
+      borderColor: 'border-red-600',
+      bgColor: 'bg-red-100',
+      textColor: 'text-red-900',
+      emoji: '🚨',
+    };
+  }
+  if (avg >= 4.5) {
+    return {
+      level: 'verde',
+      label: 'Confiable',
+      borderColor: 'border-emerald-500',
+      bgColor: 'bg-emerald-50',
+      textColor: 'text-emerald-800',
+      emoji: '🟢',
+    };
+  }
+  if (avg >= 3.5) {
+    return {
+      level: 'amarillo',
+      label: 'Precaución',
+      borderColor: 'border-amber-400',
+      bgColor: 'bg-amber-50',
+      textColor: 'text-amber-900',
+      emoji: '🟡',
+    };
+  }
+  return {
+    level: 'rojo',
+    label: 'Riesgo',
+    borderColor: 'border-rose-500',
+    bgColor: 'bg-rose-50',
+    textColor: 'text-rose-900',
+    emoji: '🔴',
+  };
+}

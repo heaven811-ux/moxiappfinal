@@ -56,6 +56,7 @@ import {
   UserReputationModal,
 } from './UserReputationModal';
 import { TripChatModal } from './TripChatModal';
+import { ReliabilityNameTag } from './ReliabilityBadge';
 
 const FALLBACK_DRIVER_IMG = '/src/assets/images/driver_avatar_helmet_1796698232506.jpg';
 const MIN_CANCEL_LOCK_SECONDS = 300;
@@ -170,6 +171,41 @@ function clearStoredTripDistanceKm(rideId: string): void {
   }
 }
 
+const OVERTIME_DIST_BASE_PREFIX = 'moxi_overtime_dist_base_';
+
+function readStoredOvertimeBaseDistKm(rideId: string): number | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(`${OVERTIME_DIST_BASE_PREFIX}${rideId}`);
+    if (raw === null) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveStoredOvertimeBaseDistKm(rideId: string, km: number): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(
+      `${OVERTIME_DIST_BASE_PREFIX}${rideId}`,
+      String(Number(Math.max(0, km).toFixed(3)))
+    );
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
+
+function clearStoredOvertimeBaseDistKm(rideId: string): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.removeItem(`${OVERTIME_DIST_BASE_PREFIX}${rideId}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function haversineMetersClient(lat1: number, lng1: number, lat2: number, lng2: number): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;
   const dLat = toRad(lat2 - lat1);
@@ -227,6 +263,7 @@ export function LiveTaximeter({
   const [showChatModal, setShowChatModal] = useState<boolean>(false);
   const [chatUnreadCount, setChatUnreadCount] = useState<number>(0);
   const [showArrivalAlertModal, setShowArrivalAlertModal] = useState<boolean>(false);
+  const [showDriverRouteFinishModal, setShowDriverRouteFinishModal] = useState<boolean>(false);
   const [showPassengerFinishConfirm, setShowPassengerFinishConfirm] = useState<boolean>(false);
   const initialRideStartMs = ride.startedAt?.toMillis?.() ?? Date.now();
   const initialOvertimeMs =
@@ -243,6 +280,9 @@ export function LiveTaximeter({
   const [accumulatedDistanceKm, setAccumulatedDistanceKm] = useState<number>(() =>
     readStoredTripDistanceKm(ride.rideId)
   );
+  const [overtimeBaseDistanceKm, setOvertimeBaseDistanceKm] = useState<number | null>(() =>
+    readStoredOvertimeBaseDistKm(ride.rideId)
+  );
   const accumulatedDistanceKmRef = useRef<number>(accumulatedDistanceKm);
   const lastTrackPointRef = useRef<{ lat: number; lng: number; atMs: number } | null>(null);
   const overtimeSyncAttemptedRef = useRef<string | null>(null);
@@ -250,18 +290,30 @@ export function LiveTaximeter({
   const gps = useContinuousGps({ enabled: ride.status === 'active' });
   const resolvedVehicleType = resolveVehicleType(ride);
   const overtimeRatePerMin = resolvedVehicleType === 'moto' ? 200 : 350;
+  const fallbackOvertimeScheme = getTariffForVehicle(DEFAULT_OFFICIAL_TARIFF, resolvedVehicleType);
+  const overtimeRatePerKm = ride.ratePerKm ?? fallbackOvertimeScheme.ratePerKm;
+  const liveOvertimeBaseKm = overtimeBaseDistanceKm ?? 0;
+  const overtimeExtraDistanceKm = overtimeActive
+    ? Math.max(0, Number((accumulatedDistanceKm - liveOvertimeBaseKm).toFixed(2)))
+    : 0;
   const overtimeCharge =
     overtimeActive && overtimeStartedAtMs !== null
-      ? roundToNearestHundred((overtimeElapsedSeconds / 60) * overtimeRatePerMin)
+      ? roundToNearestHundred(
+          (overtimeElapsedSeconds / 60) * overtimeRatePerMin +
+            overtimeExtraDistanceKm * overtimeRatePerKm
+        )
       : 0;
 
   useEffect(() => {
     if (ride.status !== 'active') {
       clearStoredOvertimeStartMs(ride.rideId);
+      clearStoredOvertimeBaseDistKm(ride.rideId);
       setOvertimeActive(false);
       setOvertimeStartedAtMs(null);
       setOvertimeElapsedSeconds(0);
+      setOvertimeBaseDistanceKm(null);
       setShowArrivalAlertModal(false);
+      setShowDriverRouteFinishModal(false);
       return;
     }
 
@@ -509,7 +561,18 @@ export function LiveTaximeter({
     const gpsTimer = window.setInterval(() => {
       void syncRideGps(null, true);
     }, 4_000);
-    return () => window.clearInterval(gpsTimer);
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible') {
+        void syncRideGps(null, true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleResumeSync);
+    window.addEventListener('focus', handleResumeSync);
+    return () => {
+      window.clearInterval(gpsTimer);
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      window.removeEventListener('focus', handleResumeSync);
+    };
   }, [ride.status, syncRideGps]);
 
   useEffect(() => {
@@ -694,12 +757,34 @@ export function LiveTaximeter({
     }
   };
 
+  const activateExtraTaximeterMode = () => {
+    const nowMs = Date.now();
+    const currentDistBase = Math.max(accumulatedDistanceKmRef.current, serverAccumulatedKm);
+    arrivalAlertTriggeredRideIds.add(ride.rideId);
+    saveStoredOvertimeStartMs(ride.rideId, nowMs);
+    saveStoredOvertimeBaseDistKm(ride.rideId, currentDistBase);
+    setShowArrivalAlertModal(false);
+    setShowDriverRouteFinishModal(false);
+    setOvertimeBaseDistanceKm(currentDistBase);
+    setOvertimeStartedAtMs(nowMs);
+    setOvertimeElapsedSeconds(0);
+    setOvertimeActive(true);
+    overtimeSyncAttemptedRef.current = `${ride.rideId}:${nowMs}`;
+    void activateRideOvertime(ride.rideId, nowMs)
+      .then((updated) => onRideUpdatedRef.current?.(updated))
+      .catch(() => {
+        overtimeSyncAttemptedRef.current = null;
+      });
+  };
+
   const handleConfirmFinish = async () => {
     if (isFinishLocked || finishingGps) return;
     setCancelError(null);
     setFinishingGps(true);
     setShowPassengerFinishConfirm(false);
-    try {
+    setShowDriverRouteFinishModal(false);
+
+    const runFinishWithTimeout = async () => {
       const nowMs = Date.now();
       const rideStartMs = ride.startedAt?.toMillis?.() ?? nowMs;
       const freshElapsedSeconds = ride.driverAcknowledged
@@ -710,13 +795,19 @@ export function LiveTaximeter({
         resolveValidOvertimeStartMs(ride.rideId, ride.overtimeStartedAtMs, rideStartMs);
       const freshOtSeconds =
         resolvedOtStartMs !== null ? Math.max(0, Math.floor((nowMs - resolvedOtStartMs) / 1000)) : 0;
-      const freshOtCharge =
-        resolvedOtStartMs !== null
-          ? roundToNearestHundred((freshOtSeconds / 60) * overtimeRatePerMin)
-          : 0;
       const freshDistanceKm = Number(
         Math.max(accumulatedDistanceKmRef.current, serverAccumulatedKm).toFixed(2)
       );
+      const freshOtDistKm =
+        resolvedOtStartMs !== null
+          ? Math.max(0, Number((freshDistanceKm - (overtimeBaseDistanceKm ?? 0)).toFixed(2)))
+          : 0;
+      const freshOtCharge =
+        resolvedOtStartMs !== null
+          ? roundToNearestHundred(
+              (freshOtSeconds / 60) * overtimeRatePerMin + freshOtDistKm * overtimeRatePerKm
+            )
+          : 0;
       const freshLiveFare = ride.driverAcknowledged
         ? calculateStreetPickupFare({
             distanceKm: freshDistanceKm,
@@ -729,7 +820,7 @@ export function LiveTaximeter({
         (exactRouteFare ?? Math.max(minFiveMinFare, freshLiveFare)) + freshOtCharge
       );
 
-      const endCoords = await resolveFastActionGpsCoords(3000);
+      const endCoords = await resolveFastActionGpsCoords(1500);
       await onFinishRide(freshElapsedSeconds, freshFinalChargeFare, endCoords, {
         endedAtIso: new Date(nowMs).toISOString(),
         endedAtMs: nowMs,
@@ -738,12 +829,34 @@ export function LiveTaximeter({
         distanceKm: freshDistanceKm,
       });
       clearStoredOvertimeStartMs(ride.rideId);
+      clearStoredOvertimeBaseDistKm(ride.rideId);
       clearStoredTripDistanceKm(ride.rideId);
+    };
+
+    try {
+      await Promise.race([
+        runFinishWithTimeout(),
+        new Promise<never>((_, reject) => {
+          window.setTimeout(
+            () =>
+              reject(
+                new Error(
+                  'El cierre del viaje tardó más de 10 segundos. Verifica tu conexión e intenta nuevamente.'
+                )
+              ),
+            10_000
+          );
+        }),
+      ]);
     } catch (err) {
       try {
-        const latest = await getRideById(ride.rideId);
-        if (latest.ride && latest.ride.status !== 'active') {
+        const latest = await Promise.race([
+          getRideById(ride.rideId),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 2000)),
+        ]);
+        if (latest?.ride && latest.ride.status !== 'active') {
           clearStoredOvertimeStartMs(ride.rideId);
+          clearStoredOvertimeBaseDistKm(ride.rideId);
           onRideUpdatedRef.current?.(latest.ride);
           return;
         }
@@ -753,7 +866,7 @@ export function LiveTaximeter({
       setCancelError(
         err instanceof Error
           ? err.message
-          : 'No se pudo finalizar el viaje en este momento.'
+          : 'No se pudo finalizar el viaje en este momento. Intenta nuevamente.'
       );
     } finally {
       setFinishingGps(false);
@@ -880,9 +993,9 @@ export function LiveTaximeter({
               </div>
               {overtimeActive && (
                 <div className="mt-2 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400 text-amber-300 text-xs font-bold">
-                  <span className="animate-pulse">⏱️ Tiempo extra activo</span>
+                  <span className="animate-pulse">⏱️ Taxímetro extra activo</span>
                   <span className="font-mono-tabular">
-                    ({formatDuration(overtimeElapsedSeconds)}) · +{formatCop(overtimeCharge)}
+                    ({formatDuration(overtimeElapsedSeconds)} · +{overtimeExtraDistanceKm.toFixed(2)} km) · +{formatCop(overtimeCharge)}
                   </span>
                 </div>
               )}
@@ -1022,9 +1135,11 @@ export function LiveTaximeter({
                     >
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <h3 className="font-display text-xl font-bold text-[#111827] truncate group-hover:underline">
-                            {ride.driverName}
-                          </h3>
+                          <ReliabilityNameTag
+                            name={ride.driverName}
+                            ratingAvg={ride.driverRatingAvg}
+                            className="group-hover:underline"
+                          />
                           <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0" />
                         </div>
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#FFFBEB] border border-[#FEF08A] text-xs font-bold text-[#111827] shrink-0">
@@ -1121,9 +1236,11 @@ export function LiveTaximeter({
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <h3 className="font-display text-base sm:text-lg font-bold text-[#111827]">
-                            Nuevo pasajero solicitando viaje
-                          </h3>
+                          <ReliabilityNameTag
+                            name="Nuevo pasajero solicitando viaje"
+                            ratingAvg={ride.passengerRatingAvg}
+                            compact
+                          />
                           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                         </div>
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-[#FEF08A] text-xs font-bold text-[#111827] shrink-0">
@@ -1293,9 +1410,11 @@ export function LiveTaximeter({
                     <div className="min-w-0 flex-1 space-y-1.5">
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 min-w-0">
-                          <h3 className="font-display text-lg sm:text-xl font-bold text-[#111827] truncate group-hover:underline">
-                            {ride.passengerName}
-                          </h3>
+                          <ReliabilityNameTag
+                            name={ride.passengerName}
+                            ratingAvg={ride.passengerRatingAvg}
+                            className="group-hover:underline"
+                          />
                           <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                         </div>
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-[#FEF08A] text-xs font-bold text-[#111827] shrink-0">
@@ -1475,6 +1594,9 @@ export function LiveTaximeter({
                   if (viewerRole === 'passenger') {
                     setCancelError(null);
                     setShowPassengerFinishConfirm(true);
+                  } else if (ride.rideMode === 'map_dispatch' && !overtimeActive) {
+                    setCancelError(null);
+                    setShowDriverRouteFinishModal(true);
                   } else {
                     void handleConfirmFinish();
                   }
@@ -1484,6 +1606,8 @@ export function LiveTaximeter({
                     ? `Tiempo mínimo de servicio: 5:00 min. Podrás finalizar o cancelar en ${formatDuration(
                         remainingLockSeconds
                       )}`
+                    : overtimeActive && ride.rideMode === 'map_dispatch'
+                    ? 'Finalizar ruta completa'
                     : 'Finalizar viaje'
                 }
                 className="flex-1 min-h-[48px] px-5 py-3 rounded-xl bg-[#FACC15] text-[#111827] font-bold text-sm hover:bg-[#EAB308] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2 cursor-pointer"
@@ -1497,6 +1621,8 @@ export function LiveTaximeter({
                   ? 'Finalizando viaje...'
                   : isFinishLocked
                   ? `Finalizar viaje (${formatDuration(remainingLockSeconds)})`
+                  : overtimeActive && ride.rideMode === 'map_dispatch'
+                  ? `Finalizar ruta completa (${formatCop(finalChargeFare)})`
                   : `Finalizar viaje (${formatCop(finalChargeFare)})`}
               </button>
             )}
@@ -1801,25 +1927,111 @@ export function LiveTaximeter({
 
                 <button
                   type="button"
-                  onClick={() => {
-                    const nowMs = Date.now();
-                    arrivalAlertTriggeredRideIds.add(ride.rideId);
-                    saveStoredOvertimeStartMs(ride.rideId, nowMs);
-                    setShowArrivalAlertModal(false);
-                    setOvertimeStartedAtMs(nowMs);
-                    setOvertimeElapsedSeconds(0);
-                    setOvertimeActive(true);
-                    overtimeSyncAttemptedRef.current = `${ride.rideId}:${nowMs}`;
-                    void activateRideOvertime(ride.rideId, nowMs)
-                      .then((updated) => onRideUpdatedRef.current?.(updated))
-                      .catch(() => {
-                        overtimeSyncAttemptedRef.current = null;
-                      });
-                  }}
+                  onClick={activateExtraTaximeterMode}
                   className="w-full min-h-[52px] px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-base font-extrabold shadow-md flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <Clock className="w-5 h-5" />
-                  <span>Continuar viaje (Cobro por tiempo)</span>
+                  <span>Seguir en ruta (activar taxímetro extra)</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {showDriverRouteFinishModal &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Opciones al finalizar ruta del mapa"
+            className="fixed inset-0 z-[10060] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          >
+            <div
+              className={`border-2 border-[#FACC15] rounded-3xl max-w-md w-full overflow-hidden shadow-2xl p-6 space-y-5 ${
+                isNightMode ? 'bg-[#161D31] text-slate-100' : 'bg-white text-[#111827]'
+              }`}
+            >
+              <div className="space-y-1.5">
+                <div
+                  className={`text-xs font-bold uppercase tracking-wider ${
+                    isNightMode ? 'text-[#FACC15]' : 'text-amber-700'
+                  }`}
+                >
+                  Ruta desde el mapa · Opciones de cierre
+                </div>
+                <h3
+                  className={`font-display text-xl font-bold ${
+                    isNightMode ? 'text-white' : 'text-[#111827]'
+                  }`}
+                >
+                  ¿Qué deseas hacer con este recorrido?
+                </h3>
+                <p
+                  className={`text-xs leading-relaxed ${
+                    isNightMode ? 'text-slate-300' : 'text-slate-600'
+                  }`}
+                >
+                  Si el pasajero pidió una parada adicional o continuar el trayecto, activa el taxímetro extra en vivo para sumar tiempo y distancia extra a la tarifa base.
+                </p>
+              </div>
+
+              <div
+                className={`rounded-2xl border p-4 space-y-1.5 text-xs ${
+                  isNightMode
+                    ? 'bg-[#1E293B] border-[#334155] text-slate-100'
+                    : 'bg-[#FFFBEB] border-[#FEF08A] text-[#111827]'
+                }`}
+              >
+                <div className="font-bold flex items-center justify-between">
+                  <span>Tarifa base acumulada:</span>
+                  <span
+                    className={`font-mono-tabular text-lg ${
+                      isNightMode ? 'text-[#FACC15]' : 'text-[#111827]'
+                    }`}
+                  >
+                    {formatCop(finalChargeFare)}
+                  </span>
+                </div>
+                <div className={isNightMode ? 'text-slate-300' : 'text-slate-600'}>
+                  Recargo extra por tiempo + distancia: +{formatCop(overtimeRatePerMin)}/min +{' '}
+                  {formatCop(overtimeRatePerKm)}/km
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <button
+                  type="button"
+                  disabled={finishingGps || submitting}
+                  onClick={activateExtraTaximeterMode}
+                  className="w-full min-h-[52px] px-5 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-sm sm:text-base font-extrabold shadow-md flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Clock className="w-5 h-5 shrink-0" />
+                  <span>Seguir en ruta (activar taxímetro extra)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isFinishLocked || finishingGps || submitting}
+                  onClick={() => void handleConfirmFinish()}
+                  className="w-full min-h-[52px] px-5 py-3 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] disabled:bg-slate-300 text-[#111827] text-sm sm:text-base font-extrabold shadow-md flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <CheckCircle2 className="w-5 h-5 shrink-0" />
+                  <span>Finalizar ruta completa</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={finishingGps}
+                  onClick={() => setShowDriverRouteFinishModal(false)}
+                  className={`w-full min-h-[42px] px-4 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+                    isNightMode
+                      ? 'border-[#334155] text-slate-300 hover:text-white'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  Volver atrás
                 </button>
               </div>
             </div>

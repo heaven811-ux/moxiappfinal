@@ -127,6 +127,7 @@ import {
   verifyPasswordScrypt,
   deleteUsuarioCompletoAdmin,
   admitirUsuarioAdmin,
+  desbloquearYRestaurarUsuarioAdmin,
   type UsuarioRow,
 } from './src/server/supabaseRepo.ts';
 
@@ -3869,6 +3870,36 @@ app.post(
     });
 
     const application = await admitirUsuarioAdmin({
+      targetUid,
+      reviewerEmail: req.authUser!.email || req.authUser!.uid,
+    });
+    if (!application) {
+      res.status(404).json({ error: 'Usuario no encontrado en Supabase.' });
+      return;
+    }
+
+    res.json({ application });
+  })
+);
+
+app.post(
+  '/api/admin/usuarios/:uid/desbloquear',
+  requireFirebaseAuth,
+  requireSupportOrAdmin,
+  asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      res.status(400).json({ error: 'UID de usuario inválido.' });
+      return;
+    }
+
+    await assertActorCanManageTarget({
+      actorUid: req.authUser!.uid,
+      targetUid,
+      action: 'status',
+    });
+
+    const application = await desbloquearYRestaurarUsuarioAdmin({
       targetUid,
       reviewerEmail: req.authUser!.email || req.authUser!.uid,
     });

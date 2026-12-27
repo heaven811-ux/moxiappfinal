@@ -33,6 +33,7 @@ import {
   formatCop,
   getBogotaSurchargeStatus,
   getTariffForVehicle,
+  isLowRatingBlocked,
   isPassengerAllowed,
   type MotorcyclePlate,
   normalizePlate,
@@ -66,6 +67,7 @@ import { GpsStatusIndicator } from './GpsStatusIndicator';
 import { LicensePlateInput } from './LicensePlateInput';
 import { LivePlateCameraModal } from './LivePlateCameraModal';
 import { CompletedReceipt, LiveTaximeter } from './LiveTaximeter';
+import { ReliabilityNameTag } from './ReliabilityBadge';
 import {
   formatTrustBadgeText,
   type ReputationTargetPreview,
@@ -140,10 +142,17 @@ export function PassengerConsole({
   const [showManualInput, setShowManualInput] = useState<boolean>(false);
 
   // Map Dispatch state
-  const gps = useContinuousGps({ enabled: !activeRide });
+  const gps = useContinuousGps({ enabled: true });
   const passengerCoords = useMemo(
-    () => (gps.coords ? { lat: gps.coords.lat, lng: gps.coords.lng } : null),
-    [gps.coords?.lat, gps.coords?.lng]
+    () =>
+      gps.coords
+        ? {
+            lat: gps.coords.lat,
+            lng: gps.coords.lng,
+            headingDegrees: gps.coords.headingDegrees,
+          }
+        : null,
+    [gps.coords?.lat, gps.coords?.lng, gps.coords?.headingDegrees]
   );
   const passengerCoordsRef = useRef<{ lat: number; lng: number } | null>(passengerCoords);
   const [shareFeedback, setShareFeedback] = useState<string | null>(null);
@@ -176,12 +185,26 @@ export function PassengerConsole({
       Number.isFinite(destLat) &&
       typeof destLng === 'number' &&
       Number.isFinite(destLng);
-    const wazeUrl = hasDestCoords ? `https://waze.com/ul?ll=${destLat},${destLng}` : '';
-
     const currentLat =
-      passengerCoordsRef.current?.lat ?? activeRide.gpsInicioLat ?? activeRide.pickupLat ?? null;
+      passengerCoordsRef.current?.lat ??
+      activeRide.gpsLock?.driverLat ??
+      activeRide.gpsInicioLat ??
+      activeRide.pickupLat ??
+      null;
     const currentLng =
-      passengerCoordsRef.current?.lng ?? activeRide.gpsInicioLng ?? activeRide.pickupLng ?? null;
+      passengerCoordsRef.current?.lng ??
+      activeRide.gpsLock?.driverLng ??
+      activeRide.gpsInicioLng ??
+      activeRide.pickupLng ??
+      null;
+    const fromParam =
+      typeof currentLat === 'number' &&
+      Number.isFinite(currentLat) &&
+      typeof currentLng === 'number' &&
+      Number.isFinite(currentLng)
+        ? `&from=${currentLat},${currentLng}`
+        : '';
+    const wazeUrl = hasDestCoords ? `https://waze.com/ul?ll=${destLat},${destLng}${fromParam}` : '';
     const hasCurrentCoords =
       typeof currentLat === 'number' &&
       Number.isFinite(currentLat) &&
@@ -258,11 +281,14 @@ export function PassengerConsole({
   const [reputationTarget, setReputationTarget] = useState<ReputationTargetPreview | null>(null);
   const [officialTariff, setOfficialTariff] = useState<OfficialTariffConfig>(DEFAULT_OFFICIAL_TARIFF);
 
-  const canPassengerRide = isPassengerAllowed({
-    passengerStatus: userProfile.passengerStatus,
-    accountStatus: userProfile.accountStatus,
-    role: userProfile.role,
-  });
+  const isSuspendedByLowRating = isLowRatingBlocked(userProfile);
+  const canPassengerRide =
+    !isSuspendedByLowRating &&
+    isPassengerAllowed({
+      passengerStatus: userProfile.passengerStatus,
+      accountStatus: userProfile.accountStatus,
+      role: userProfile.role,
+    });
 
   const handleRefreshApproval = async () => {
     if (!onRefreshProfile) return;
@@ -996,8 +1022,27 @@ export function PassengerConsole({
                     Number.isFinite(destLat) &&
                     typeof destLng === 'number' &&
                     Number.isFinite(destLng);
+                  const fromLat =
+                    passengerCoords?.lat ??
+                    activeRide.gpsLock?.driverLat ??
+                    activeRide.gpsInicioLat ??
+                    activeRide.pickupLat ??
+                    null;
+                  const fromLng =
+                    passengerCoords?.lng ??
+                    activeRide.gpsLock?.driverLng ??
+                    activeRide.gpsInicioLng ??
+                    activeRide.pickupLng ??
+                    null;
+                  const fromParam =
+                    typeof fromLat === 'number' &&
+                    Number.isFinite(fromLat) &&
+                    typeof fromLng === 'number' &&
+                    Number.isFinite(fromLng)
+                      ? `&from=${fromLat},${fromLng}`
+                      : '';
                   const wazeViewUrl = hasDestCoords
-                    ? `https://waze.com/ul?ll=${destLat},${destLng}`
+                    ? `https://waze.com/ul?ll=${destLat},${destLng}${fromParam}&navigate=yes`
                     : null;
                   return (
                     <div className="space-y-2">
@@ -1084,15 +1129,24 @@ export function PassengerConsole({
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="px-2 py-0.5 rounded-md bg-red-600 text-white font-mono-tabular text-[11px] font-bold">
-                        PASAJERO BLOQUEADO
+                        {isSuspendedByLowRating ? 'CUENTA SUSPENDIDA · 1⭐' : 'PASAJERO BLOQUEADO'}
                       </span>
                     </div>
                     <h2 className="font-display text-base font-bold text-red-900">
-                      Tu perfil de Pasajero está bloqueado por el Administrador
+                      {isSuspendedByLowRating
+                        ? 'Cuenta suspendida por baja calificación'
+                        : 'Tu perfil de Pasajero está bloqueado por el Administrador'}
                     </h2>
+                    <ReliabilityNameTag
+                      name={userProfile.fullName}
+                      ratingAvg={userProfile.ratingAvg}
+                      compact
+                    />
                     <p className="text-xs text-red-800 leading-relaxed">
                       {userProfile.rejectionReason ||
-                        'Tu acceso para solicitar motos como Pasajero fue suspendido temporalmente. Si necesitas aclararlo, comunícate con Soporte en la pestaña Ayuda.'}
+                        (isSuspendedByLowRating
+                          ? 'Tu calificación promedio bajó a 1.4 estrellas o menos, por lo que tu cuenta fue bloqueada indefinidamente para pedir viajes. Comunícate con el Administrador para revisión.'
+                          : 'Tu acceso para solicitar motos como Pasajero fue suspendido temporalmente. Si necesitas aclararlo, comunícate con Soporte en la pestaña Ayuda.')}
                     </p>
                   </div>
                 </div>
@@ -1131,8 +1185,13 @@ export function PassengerConsole({
               {serviceMode === 'chooser' && (
                 <>
                   <div>
-                    <div className={`text-xs font-bold mb-1 ${isNightMode ? 'text-amber-300' : 'text-[#111827]'}`}>
-                      Moxi · Tu moto-taxi seguro · {userProfile.fullName}
+                    <div className={`text-xs font-bold mb-1.5 flex items-center flex-wrap gap-2 ${isNightMode ? 'text-amber-300' : 'text-[#111827]'}`}>
+                      <span>Moxi · Tu moto-taxi seguro</span>
+                      <ReliabilityNameTag
+                        name={userProfile.fullName}
+                        ratingAvg={userProfile.ratingAvg}
+                        compact
+                      />
                     </div>
                     <h1 className={`font-display text-2xl font-bold text-balance ${isNightMode ? 'text-white' : 'text-[#111827]'}`}>
                       ¿Cómo quieres viajar hoy?
@@ -1349,10 +1408,12 @@ export function PassengerConsole({
                             className="w-12 h-12 rounded-xl object-cover border border-[#FEF08A] shrink-0"
                           />
                           <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-display text-sm font-bold text-[#111827] truncate">
-                                {streetPreviewDriver.driverName}
-                              </span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <ReliabilityNameTag
+                                name={streetPreviewDriver.driverName}
+                                ratingAvg={streetPreviewDriver.ratingAvg}
+                                compact
+                              />
                               <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
                             </div>
                             <div className="text-xs text-slate-600 flex items-center gap-2 flex-wrap">
@@ -1926,8 +1987,12 @@ export function PassengerConsole({
                                 {targetMapDriver.plate}
                               </span>
                             </div>
-                            <div className="text-xs text-slate-100 font-semibold mt-1 truncate max-w-[140px]">
-                              {targetMapDriver.driverName}
+                            <div className="mt-1 flex justify-end">
+                              <ReliabilityNameTag
+                                name={targetMapDriver.driverName}
+                                ratingAvg={targetMapDriver.ratingAvg}
+                                compact
+                              />
                             </div>
                             <div className="inline-flex items-center justify-end gap-1 text-[11px] font-bold text-[#FACC15] mt-0.5 underline">
                               <Star className="w-3 h-3 fill-[#FACC15] text-[#FACC15]" />
@@ -2025,9 +2090,11 @@ export function PassengerConsole({
                                     >
                                       {selectedVehicleMeta.emoji} {item.plate}
                                     </span>
-                                    <span className="text-xs font-semibold text-[#111827] truncate group-hover:underline">
-                                      {item.driverName}
-                                    </span>
+                                    <ReliabilityNameTag
+                                      name={item.driverName}
+                                      ratingAvg={item.ratingAvg}
+                                      compact
+                                    />
                                   </div>
                                   <div className="text-[11px] text-slate-600 flex items-center gap-1.5 flex-wrap mt-0.5">
                                     <span className="inline-flex items-center gap-0.5 font-bold text-[#111827] underline">
