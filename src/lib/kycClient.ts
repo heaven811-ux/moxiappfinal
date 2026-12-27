@@ -707,6 +707,7 @@ export interface TestingResetResponse {
   resetDrivers: number;
   resetUsers: number;
   executedAt: string;
+  warnings?: string[];
 }
 
 export async function executeAdminTestingReset(): Promise<TestingResetResponse> {

@@ -8291,11 +8291,24 @@ export interface TestingResetResult {
   resetDrivers: number;
   resetUsers: number;
   executedAt: string;
+  warnings?: string[];
+}
+
+function isBooleanOrColumnResetError(err: { message?: string; code?: string } | null): boolean {
+  if (!err) return false;
+  const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase();
+  return (
+    msg.includes('invalid input syntax for type boolean') ||
+    msg.includes('22p02') ||
+    isMissingUsuarioRatingColError(err) ||
+    isMissingDemandRadarColError(err)
+  );
 }
 
 export async function resetTestingDataAndBalances(): Promise<TestingResetResult> {
   const sb = getSupabaseAdmin();
   const nowIso = new Date().toISOString();
+  const warnings: string[] = [];
 
   // Clear server runtime caches first
   vehiculoRuntimeMap.clear();
@@ -8384,6 +8397,7 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
   const resetDrivers = Array.isArray(vehResetRes.data) ? vehResetRes.data.length : 0;
 
   // 5. Reset ride & rating counters on all registered users (preserving accounts & KYC status)
+  // Never pass any timestamp column here; also isolate any column/trigger mismatch via step-down fallbacks.
   const fullUserReset: Record<string, unknown> = {
     total_viajes_completados: 0,
     total_calificaciones: 0,
@@ -8394,40 +8408,124 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
     ubicacion_lng_aprox: null,
   };
 
-  let userResetRes = await sb
+  let resetUsers = 0;
+  let lastUserResetErr: { message: string; code?: string } | null = null;
+
+  const firstTry = await sb
     .from('usuarios')
     .update(fullUserReset)
     .neq('uid', '')
     .select('uid');
 
-  if (
-    userResetRes.error &&
-    (isMissingUsuarioRatingColError(userResetRes.error) ||
-      isMissingDemandRadarColError(userResetRes.error))
-  ) {
-    // Retry without demand radar columns first
+  if (!firstTry.error) {
+    resetUsers = Array.isArray(firstTry.data) ? firstTry.data.length : 0;
+  } else {
+    lastUserResetErr = firstTry.error;
+    console.warn('[Supabase:usuarios.resetCounters] fullUserReset failed:', firstTry.error.message);
+
+    // Retry without demand-radar / boolean columns first
     const ratingOnlyReset: Record<string, unknown> = {
       total_viajes_completados: 0,
       total_calificaciones: 0,
       calificacion_promedio: 5.0,
       rating_avg: 5.0,
     };
-    userResetRes = await sb
+
+    const secondTry = await sb
       .from('usuarios')
       .update(ratingOnlyReset)
       .neq('uid', '')
       .select('uid');
 
-    if (userResetRes.error && isMissingUsuarioRatingColError(userResetRes.error)) {
-      userResetRes = await sb
+    if (!secondTry.error) {
+      resetUsers = Array.isArray(secondTry.data) ? secondTry.data.length : 0;
+      lastUserResetErr = null;
+      // Best-effort clear demand radar flags separately without failing the reset
+      await sb
         .from('usuarios')
-        .update({ rating_avg: 5.0 })
-        .neq('uid', '')
-        .select('uid');
+        .update({ buscando_moto: false, ubicacion_lat_aprox: null, ubicacion_lng_aprox: null })
+        .neq('uid', '');
+    } else {
+      lastUserResetErr = secondTry.error;
+      console.warn(
+        '[Supabase:usuarios.resetCounters] ratingOnlyReset failed:',
+        secondTry.error.message
+      );
+
+      // Isolate column-by-column in bulk so a single problematic column/trigger doesn't block counters
+      const singleColumnPayloads: Array<Record<string, unknown>> = [
+        { total_viajes_completados: 0 },
+        { total_calificaciones: 0 },
+        { calificacion_promedio: 5.0 },
+        { rating_avg: 5.0 },
+        { buscando_moto: false },
+        { ubicacion_lat_aprox: null, ubicacion_lng_aprox: null },
+      ];
+
+      let anyBulkColSucceeded = false;
+      for (const payload of singleColumnPayloads) {
+        const colRes = await sb.from('usuarios').update(payload).neq('uid', '').select('uid');
+        if (!colRes.error) {
+          anyBulkColSucceeded = true;
+          const count = Array.isArray(colRes.data) ? colRes.data.length : 0;
+          if (count > resetUsers) resetUsers = count;
+          lastUserResetErr = null;
+        } else {
+          lastUserResetErr = colRes.error;
+        }
+      }
+
+      // If bulk updates all failed, try per-row update (.eq('uid', uid)) in case one row triggers a bad condition
+      if (!anyBulkColSucceeded) {
+        const { data: userIdRows, error: listUsersErr } = await sb
+          .from('usuarios')
+          .select('uid')
+          .limit(1000);
+        if (!listUsersErr && Array.isArray(userIdRows) && userIdRows.length > 0) {
+          const updatedUidSet = new Set<string>();
+          for (const row of userIdRows as Array<{ uid?: string }>) {
+            const targetUid = String(row.uid || '').trim();
+            if (!targetUid) continue;
+            const perUserRes = await sb
+              .from('usuarios')
+              .update(ratingOnlyReset)
+              .eq('uid', targetUid);
+            if (!perUserRes.error) {
+              updatedUidSet.add(targetUid);
+              continue;
+            }
+            const fallbackSingle = await sb
+              .from('usuarios')
+              .update({ rating_avg: 5.0 })
+              .eq('uid', targetUid);
+            if (!fallbackSingle.error) {
+              updatedUidSet.add(targetUid);
+            } else {
+              lastUserResetErr = fallbackSingle.error;
+            }
+          }
+          if (updatedUidSet.size > 0) {
+            resetUsers = updatedUidSet.size;
+            lastUserResetErr = null;
+          }
+        }
+      }
     }
   }
-  throwIfError(userResetRes.error, 'usuarios.resetCounters');
-  const resetUsers = Array.isArray(userResetRes.data) ? userResetRes.data.length : 0;
+
+  if (lastUserResetErr && resetUsers === 0) {
+    if (isBooleanOrColumnResetError(lastUserResetErr)) {
+      console.warn(
+        '[Supabase:usuarios.resetCounters] Non-fatal PostgreSQL trigger/type mismatch on usuarios:',
+        lastUserResetErr.message
+      );
+      warnings.push(
+        `Viajes, calificaciones, pagos y comisiones de conductores fueron reiniciados a $0, pero Supabase rechazó actualizar la tabla usuarios por un trigger o tipo booleano interno (${lastUserResetErr.message}). Revisa el tipo de columna updated_at / triggers de public.usuarios en el SQL Editor.`
+      );
+    } else {
+      throwIfError(lastUserResetErr, 'usuarios.resetCounters');
+    }
+  }
 
   return {
     deletedRides,
@@ -8436,6 +8534,7 @@ export async function resetTestingDataAndBalances(): Promise<TestingResetResult>
     resetDrivers,
     resetUsers,
     executedAt: nowIso,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }
 

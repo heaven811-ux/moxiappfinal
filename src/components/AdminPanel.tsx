@@ -1601,8 +1601,12 @@ export function AdminPanel({
       setConfirmResetOpen(false);
       await onTestResetCompleted?.();
       await loadApplications();
+      const warningSuffix =
+        Array.isArray(result.warnings) && result.warnings.length > 0
+          ? ` Nota: ${result.warnings.join(' ')}`
+          : '';
       setActionSuccess(
-        `Limpieza de pruebas completada: ${result.deletedRides} viajes borrados, ${result.deletedRatings} calificaciones eliminadas, ${result.deletedPayments} pagos limpiados, ${result.resetDrivers} conductor(es) reiniciados a $0 y 0 viajes, ${result.resetUsers} usuario(s) en 0 y ${clearedLocal} entrada(s) locales eliminadas.`
+        `Limpieza de pruebas completada: ${result.deletedRides} viajes borrados, ${result.deletedRatings} calificaciones eliminadas, ${result.deletedPayments} pagos limpiados, ${result.resetDrivers} conductor(es) reiniciados a $0 y 0 viajes, ${result.resetUsers} usuario(s) en 0 y ${clearedLocal} entrada(s) locales eliminadas.${warningSuffix}`
       );
     } catch (err) {
       setErrorMsg(
