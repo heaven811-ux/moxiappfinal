@@ -473,32 +473,45 @@ function resolveDocTypeFromFileName(fileName: string): KycDocType | null {
 
 export async function uploadKycPhotosToBucket(
   uid: string,
-  photos: Partial<Record<KycDocType, unknown>>
+  photos: Partial<Record<KycDocType, unknown>>,
+  vehicleType?: VehicleType | string
 ): Promise<Partial<Record<KycDocType, string>>> {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
     throw new Error('UID inválido para almacenamiento.');
   }
   const sb = getSupabaseAdmin();
   const uploadedPaths: Partial<Record<KycDocType, string>> = {};
+  const cleanVehType = (vehicleType || 'moto').trim().toLowerCase();
+  const vehicleSpecificDocs: readonly KycDocType[] = ['plate_photo', 'property_card', 'soat'];
 
-  // Inspect existing files so replacing a doc with a different extension cleans up older files
-  const existingListRes = await sb.storage.from(KYC_BUCKET_NAME).list(uid, { limit: 100 });
-  const existingFiles = (existingListRes.data || []) as Array<{ name?: string }>;
+  // Inspect existing files in root and subfolder so replacing a doc cleans up older files
+  const [rootListRes, subListRes] = await Promise.all([
+    sb.storage.from(KYC_BUCKET_NAME).list(uid, { limit: 100 }),
+    sb.storage.from(KYC_BUCKET_NAME).list(`${uid}/${cleanVehType}`, { limit: 50 }).catch(() => ({ data: [] })),
+  ]);
+  const existingFiles = [
+    ...((rootListRes.data || []) as Array<{ name?: string }>).map((f) => ({ ...f, folder: '' })),
+    ...(((subListRes as any).data || []) as Array<{ name?: string }>).map((f) => ({ ...f, folder: cleanVehType })),
+  ];
 
   for (const docType of ALL_KYC_DOC_TYPES) {
     const raw = photos[docType];
     if (!isValidLiveImageDataUrl(raw)) continue;
     const { buffer, mimeType, ext } = parseImageDataUrl(raw);
-    const objectPath = `${uid}/${docType}.${ext}`;
+    const isVehDoc = vehicleSpecificDocs.includes(docType);
+    const objectPath = isVehDoc ? `${uid}/${cleanVehType}/${docType}.${ext}` : `${uid}/${docType}.${ext}`;
 
     const stalePaths = existingFiles
-      .map((f) => f.name || '')
-      .filter((name) => {
-        if (!name) return false;
-        const resolved = resolveDocTypeFromFileName(name);
-        return resolved === docType && `${uid}/${name}` !== objectPath;
+      .map((f) => ({ name: f.name || '', folder: f.folder }))
+      .filter((item) => {
+        if (!item.name) return false;
+        const resolved = resolveDocTypeFromFileName(item.name);
+        if (resolved !== docType) return false;
+        const fullExistingPath = item.folder ? `${uid}/${item.folder}/${item.name}` : `${uid}/${item.name}`;
+        return fullExistingPath !== objectPath;
       })
-      .map((name) => `${uid}/${name}`);
+      .map((item) => (item.folder ? `${uid}/${item.folder}/${item.name}` : `${uid}/${item.name}`));
+
     if (stalePaths.length > 0) {
       await sb.storage.from(KYC_BUCKET_NAME).remove(stalePaths).catch(() => undefined);
     }
@@ -526,46 +539,90 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
   }
   const sb = getSupabaseAdmin();
 
-  const [userRes, vehRes, listRes] = await Promise.all([
-    sb.from('usuarios').select(KYC_USER_PATH_COLS).eq('uid', uid).maybeSingle(),
-    sb
-      .from('vehiculos_documentos')
-      .select(KYC_VEHICULO_PATH_COLS)
-      .eq('driver_uid', uid)
-      .limit(1)
-      .maybeSingle(),
-    sb.storage.from(KYC_BUCKET_NAME).list(uid, { limit: 100 }),
-  ]);
+  // Strict isolation: check user role first. Passengers never have vehicles in vehiculos_documentos.
+  const userRes = await sb.from('usuarios').select('role, ' + KYC_USER_PATH_COLS).eq('uid', uid).maybeSingle();
+  const u = userRes.data as (UsuarioRow & { role?: string }) | null;
+  const isPassenger = String(u?.role || '').trim().toLowerCase() === 'passenger';
+
+  const vehPromise = isPassenger
+    ? Promise.resolve({ data: null, error: null })
+    : sb
+        .from('vehiculos_documentos')
+        .select(KYC_VEHICULO_PATH_COLS)
+        .eq('driver_uid', uid)
+        .limit(1)
+        .maybeSingle();
+
+  const rootListPromise = sb.storage.from(KYC_BUCKET_NAME).list(uid, { limit: 100 });
+  const [vehRes, rootListRes] = await Promise.all([vehPromise, rootListPromise]);
 
   const pathByDocType = new Map<KycDocType, string>();
-  const storageMetaByPath = new Map<string, { name: string; updatedAt: string | null }>();
+  const storageMetaByPath = new Map<string, { name: string; updatedAt: string | null | undefined }>();
 
-  // 1. Scan EVERY real file inside bucket kyc-documentos/{uid}/
-  if (listRes.data && Array.isArray(listRes.data)) {
-    const sortedFiles = [...listRes.data].sort((a, b) => {
-      const aTime = Date.parse(String(a.updated_at || a.created_at || '')) || 0;
-      const bTime = Date.parse(String(b.updated_at || b.created_at || '')) || 0;
-      return bTime - aTime;
-    });
-    for (const fileObj of sortedFiles) {
-      const fileName = String(fileObj.name || '').trim();
-      if (!fileName || fileName === '.emptyFolderPlaceholder' || fileName.startsWith('.')) continue;
-      // Ignore folder placeholders where id & metadata are both null
-      if (!fileObj.id && !fileObj.metadata) continue;
-      const fullPath = `${uid}/${fileName}`;
-      storageMetaByPath.set(fullPath, {
-        name: fileName,
-        updatedAt: (fileObj.updated_at || fileObj.created_at || null) as string | null,
-      });
-      const resolvedDoc = resolveDocTypeFromFileName(fileName);
-      if (resolvedDoc && !pathByDocType.has(resolvedDoc)) {
-        pathByDocType.set(resolvedDoc, fullPath);
+  // Discover subfolders under uid/ (e.g. moto, carro, taxi)
+  const subFolders: string[] = [];
+  if (rootListRes.data && Array.isArray(rootListRes.data)) {
+    for (const item of rootListRes.data) {
+      const name = String(item.name || '').trim();
+      if (!name || name === '.emptyFolderPlaceholder' || name.startsWith('.')) continue;
+      if (!item.id && !item.metadata) {
+        subFolders.push(name);
+      }
+    }
+  }
+  for (const t of ['moto', 'carro', 'taxi']) {
+    if (!subFolders.includes(t)) subFolders.push(t);
+  }
+
+  const subListPromises = subFolders.map((sub) =>
+    sb.storage
+      .from(KYC_BUCKET_NAME)
+      .list(`${uid}/${sub}`, { limit: 50 })
+      .then((res) => ({ sub, data: res.data || [] }))
+      .catch(() => ({ sub, data: [] }))
+  );
+
+  const subLists = await Promise.all(subListPromises);
+  const allFileObjects: Array<{ name: string; folder?: string; updated_at?: string | null; created_at?: string | null; id?: any; metadata?: any }> = [];
+  if (rootListRes.data && Array.isArray(rootListRes.data)) {
+    for (const f of rootListRes.data) {
+      if (f.name && f.name !== '.emptyFolderPlaceholder' && (f.id || f.metadata)) {
+        allFileObjects.push({ name: f.name, folder: '', updated_at: f.updated_at, created_at: f.created_at });
+      }
+    }
+  }
+  for (const sl of subLists) {
+    if (Array.isArray(sl.data)) {
+      for (const f of sl.data) {
+        if (f.name && f.name !== '.emptyFolderPlaceholder') {
+          allFileObjects.push({ name: f.name, folder: sl.sub, updated_at: f.updated_at, created_at: f.created_at });
+        }
       }
     }
   }
 
-  // 2. Also include any explicit DB path columns on usuarios & vehiculos_documentos
-  const u = userRes.data as UsuarioRow | null;
+  const sortedFiles = allFileObjects.sort((a, b) => {
+    const aTime = Date.parse(String(a.updated_at || a.created_at || '')) || 0;
+    const bTime = Date.parse(String(b.updated_at || b.created_at || '')) || 0;
+    return bTime - aTime;
+  });
+
+  for (const fileObj of sortedFiles) {
+    const fileName = String(fileObj.name || '').trim();
+    if (!fileName) continue;
+    const folder = fileObj.folder ? fileObj.folder.trim() : '';
+    const fullPath = folder ? `${uid}/${folder}/${fileName}` : `${uid}/${fileName}`;
+    storageMetaByPath.set(fullPath, {
+      name: fileName,
+      updatedAt: (fileObj.updated_at || fileObj.created_at || null) as string | null,
+    });
+    const resolvedDoc = resolveDocTypeFromFileName(fileName);
+    if (resolvedDoc && !pathByDocType.has(resolvedDoc)) {
+      pathByDocType.set(resolvedDoc, fullPath);
+    }
+  }
+
+  // 2. Also include explicit DB path columns on usuarios & vehiculos_documentos (strictly checked for driver_uid === uid)
   if (u?.foto_perfil_path && !pathByDocType.has('profile_live')) {
     pathByDocType.set('profile_live', u.foto_perfil_path);
   }
@@ -579,8 +636,8 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
     pathByDocType.set('plate_photo', u.plate_photo_path);
   }
 
-  const v = vehRes.data as Partial<VehiculoRow> | null;
-  if (v) {
+  const v = isPassenger ? null : (vehRes.data as Partial<VehiculoRow> | null);
+  if (v && v.driver_uid === uid) {
     for (const [docType, col] of Object.entries(DOC_PATH_COLUMN) as Array<[KycDocType, keyof VehiculoRow]>) {
       const p = v[col];
       if (typeof p === 'string' && p && !pathByDocType.has(docType)) {
@@ -1781,13 +1838,6 @@ export async function registerOrUpdateDriverVehicle(params: {
     throw err;
   }
 
-  const uploadedPaths = params.photos
-    ? await uploadKycPhotosToBucket(params.uid, params.photos)
-    : {};
-
-  const primaryVeh = await getVehiculoByDriverUid(params.uid, existingUser.active_plate);
-  const officialTariff = await getOfficialTariff();
-  const nowIso = new Date().toISOString();
   const resolvedType = resolveVehicleType({
     vehicleType: params.vehicleType,
     motoBrand: params.motoBrand,
@@ -1796,6 +1846,14 @@ export async function registerOrUpdateDriverVehicle(params: {
     plate: cleanPlate,
   });
   vehiculoTypeFallbackMap.set(cleanPlate, resolvedType);
+
+  const uploadedPaths = params.photos
+    ? await uploadKycPhotosToBucket(params.uid, params.photos, resolvedType)
+    : {};
+
+  const primaryVeh = await getVehiculoByDriverUid(params.uid, existingUser.active_plate);
+  const officialTariff = await getOfficialTariff();
+  const nowIso = new Date().toISOString();
 
   const cedulaFrentePath =
     uploadedPaths.cedula_front ||
@@ -2560,8 +2618,8 @@ export async function saveRegistrationOrSync(params: {
     }
   }
 
-  // Upload any newly captured base64 camera photos into private Supabase Storage bucket `kyc-documentos`
-  const uploadedPaths = await uploadKycPhotosToBucket(params.uid, params.photos);
+  const vehTypeParam = params.vehicleType || existingVeh?.vehicle_type || 'moto';
+  const uploadedPaths = await uploadKycPhotosToBucket(params.uid, params.photos, vehTypeParam);
 
   const finalFotoPerfilPath = uploadedPaths.profile_live || existingUser?.foto_perfil_path || '';
   const finalCedulaFrentePath =
@@ -3005,9 +3063,10 @@ export async function replaceUserKycDocument(params: {
   }
 
   const existingVeh = await getVehiculoByDriverUid(params.uid, existingUser.active_plate);
+  const vehType = existingVeh?.vehicle_type || 'moto';
   const uploadedPaths = await uploadKycPhotosToBucket(params.uid, {
     [params.docType]: params.imageDataUrl,
-  });
+  }, vehType);
   const newPath = uploadedPaths[params.docType];
   if (!newPath) {
     throw new Error('No se pudo subir la nueva fotografía al bucket kyc-documentos.');
@@ -4067,9 +4126,9 @@ export async function adminUpdateUserAndPhotos(params: {
     }
   }
 
-  // 2. Upload any new/replaced photos directly to bucket kyc-documentos
+  const vehType = existingVeh?.vehicle_type || 'moto';
   const uploadedPaths = params.photos
-    ? await uploadKycPhotosToBucket(params.targetUid, params.photos)
+    ? await uploadKycPhotosToBucket(params.targetUid, params.photos, vehType)
     : {};
   const uploadedDocTypes = Object.keys(uploadedPaths) as KycDocType[];
 
@@ -4457,10 +4516,12 @@ export async function listAdminApplications(params: {
 
   const authoritySnapshot = await getAuthorityConfigSnapshot();
   const allViews = usuarios.map((u) => {
-    const matchedVeh =
-      (u.active_plate ? vehByPlate.get(u.active_plate.toUpperCase()) : undefined) ||
-      vehByDriver.get(u.uid) ||
-      null;
+    const isPass = String(u.role || '').trim().toLowerCase() === 'passenger';
+    const matchedVeh = isPass
+      ? null
+      : (u.active_plate ? vehByPlate.get(u.active_plate.toUpperCase()) : undefined) ||
+        vehByDriver.get(u.uid) ||
+        null;
     const authRole = resolveAuthorityRoleSync(u, authoritySnapshot);
     return buildKycApplicationView(u, matchedVeh, authRole);
   });
