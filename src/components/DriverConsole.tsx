@@ -664,6 +664,26 @@ export function DriverConsole({
       setNewVehicleError(`Ingresa la marca y el color de tu ${meta.label.toLowerCase()}.`);
       return;
     }
+    if (!newVehiclePhotos.plate_photo) {
+      setNewVehicleError('Debes tomar la Foto de placa en vivo de este vehículo.');
+      return;
+    }
+    if (!newVehiclePhotos.vehicle_photo) {
+      setNewVehicleError('Debes subir la Foto del vehículo / moto.');
+      return;
+    }
+    if (!newVehiclePhotos.property_card) {
+      setNewVehicleError('Debes subir la Tarjeta de Propiedad del vehículo.');
+      return;
+    }
+    if (!newVehicleSoatExpiry) {
+      setNewVehicleError('Debes ingresar la fecha de vencimiento del SOAT.');
+      return;
+    }
+    if (!newVehicleTecnoExpiry) {
+      setNewVehicleError('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
+      return;
+    }
 
     setSavingNewVehicle(true);
     try {
@@ -685,8 +705,8 @@ export function DriverConsole({
         motoModel: newVehicleModel.trim() || meta.defaultModel,
         motoColor: newVehicleColor.trim(),
         photos: compressedPhotos,
-        ...(newVehicleSoatExpiry ? { soatVencimiento: newVehicleSoatExpiry } : {}),
-        ...(newVehicleTecnoExpiry ? { tecnomecanicaVencimiento: newVehicleTecnoExpiry } : {}),
+        soatVencimiento: newVehicleSoatExpiry,
+        tecnomecanicaVencimiento: newVehicleTecnoExpiry,
         ...(licenseExpiry ? { licenciaVencimiento: licenseExpiry } : {}),
         setAsActive: true,
       });
@@ -729,6 +749,26 @@ export function DriverConsole({
       setErrorMsg('Ingresa un teléfono válido para tu contacto de emergencia.');
       return;
     }
+    if (!photos.plate_photo) {
+      setErrorMsg('Debes tomar la Foto de placa en vivo de tu vehículo.');
+      return;
+    }
+    if (!photos.vehicle_photo) {
+      setErrorMsg('Debes subir la Foto del vehículo / moto.');
+      return;
+    }
+    if (!photos.property_card) {
+      setErrorMsg('Debes subir la Tarjeta de Propiedad del vehículo.');
+      return;
+    }
+    if (!soatVencimiento) {
+      setErrorMsg('Debes ingresar la fecha de vencimiento del SOAT.');
+      return;
+    }
+    if (!tecnomecanicaVencimiento) {
+      setErrorMsg('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
+      return;
+    }
     if (!photos.driver_license) {
       setErrorMsg('Debes subir la Foto de la Licencia de Conducción (Pase).');
       return;
@@ -764,8 +804,8 @@ export function DriverConsole({
         motoColor: motoColor.trim(),
         photos,
         licenseExpiry,
-        ...(soatVencimiento ? { soatVencimiento } : {}),
-        ...(tecnomecanicaVencimiento ? { tecnomecanicaVencimiento } : {}),
+        soatVencimiento,
+        tecnomecanicaVencimiento,
       });
 
       setEditingVehicleInModal(false);
@@ -1860,9 +1900,16 @@ export function DriverConsole({
                         </div>
                       )}
                     </div>
+
+                    <LiveCameraCapture
+                      label={`Foto de placa en vivo *${!photos.plate_photo ? ' (Falta subir)' : ''}`}
+                      helperText={`Obligatoria. Guardada en kyc-documentos/{userId}/${vehicleType}/...`}
+                      value={photos.plate_photo}
+                      onCapture={(url) => setCapturedPhoto('plate_photo', url)}
+                    />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Marca</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Marca *</label>
                     <input
                       type="text"
                       required
@@ -1873,7 +1920,7 @@ export function DriverConsole({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Modelo</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Modelo *</label>
                     <input
                       type="text"
                       required
@@ -1884,13 +1931,14 @@ export function DriverConsole({
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Color</label>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">Color *</label>
                     <input
                       type="text"
                       required
                       maxLength={BLUEPRINT_LIMITS.COLOR_MAX}
                       value={motoColor}
                       onChange={(e) => setMotoColor(e.target.value)}
+                      placeholder="Ej. Negro Mate"
                       className="w-full min-h-[44px] px-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-[#111827]"
                     />
                   </div>
@@ -1999,10 +2047,11 @@ export function DriverConsole({
                     />
                     <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
                       <label className="block text-[11px] font-bold text-[#111827]">
-                        Fecha de vencimiento del SOAT
+                        Fecha de vencimiento del SOAT *
                       </label>
                       <input
                         type="date"
+                        required
                         value={soatVencimiento}
                         onChange={(e) => setSoatVencimiento(e.target.value)}
                         className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
@@ -2019,10 +2068,11 @@ export function DriverConsole({
                   </div>
                   <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
                     <label className="block text-[11px] font-bold text-[#111827]">
-                      Fecha de vencimiento Tecnomecánica
+                      Fecha de vencimiento Revisión Tecnomecánica *
                     </label>
                     <input
                       type="date"
+                      required
                       value={tecnomecanicaVencimiento}
                       onChange={(e) => setTecnomecanicaVencimiento(e.target.value)}
                       className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
@@ -2037,14 +2087,14 @@ export function DriverConsole({
                     })()}
                   </div>
                   <LiveCameraCapture
-                    label={`Foto del vehículo / moto${!photos.vehicle_photo ? ' (Opcional)' : ''}`}
-                    helperText="Fotografía clara de cuerpo entero del vehículo."
+                    label={`Foto del vehículo / moto *${!photos.vehicle_photo ? ' (Falta subir)' : ''}`}
+                    helperText="Obligatoria. Fotografía completa donde se vea el vehículo."
                     value={photos.vehicle_photo}
                     onCapture={(url) => setCapturedPhoto('vehicle_photo', url)}
                   />
                   <LiveCameraCapture
-                    label={`Tarjeta de Propiedad${!photos.property_card ? ' (Falta subir)' : ''}`}
-                    helperText="Licencia de tránsito del vehículo."
+                    label={`Tarjeta de Propiedad *${!photos.property_card ? ' (Falta subir)' : ''}`}
+                    helperText="Obligatoria. Licencia de tránsito del vehículo."
                     value={photos.property_card}
                     onCapture={(url) => setCapturedPhoto('property_card', url)}
                   />
@@ -2513,10 +2563,11 @@ export function DriverConsole({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
                         <label className="block text-[11px] font-bold text-[#111827]">
-                          Vencimiento SOAT
+                          Vencimiento SOAT *
                         </label>
                         <input
                           type="date"
+                          required
                           value={soatVencimiento}
                           onChange={(e) => setSoatVencimiento(e.target.value)}
                           className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
@@ -2535,10 +2586,11 @@ export function DriverConsole({
                       </div>
                       <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
                         <label className="block text-[11px] font-bold text-[#111827]">
-                          Vencimiento Tecnomecánica
+                          Vencimiento Tecnomecánica *
                         </label>
                         <input
                           type="date"
+                          required
                           value={tecnomecanicaVencimiento}
                           onChange={(e) => setTecnomecanicaVencimiento(e.target.value)}
                           className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
@@ -2558,8 +2610,8 @@ export function DriverConsole({
                     </div>
                   </div>
                   <LiveCameraCapture
-                    label={`Foto del vehículo / moto${!photos.vehicle_photo ? ' (Opcional)' : ''}`}
-                    helperText="Fotografía clara de cuerpo entero del vehículo."
+                    label={`Foto del vehículo / moto *${!photos.vehicle_photo ? ' (Pendiente)' : ''}`}
+                    helperText="Obligatoria. Fotografía completa donde se vea el vehículo."
                     value={photos.vehicle_photo}
                     allowReplace={!photos.vehicle_photo || effectiveVerification === 'RECHAZADO'}
                     busy={replacingDoc === 'vehicle_photo'}
@@ -2569,8 +2621,8 @@ export function DriverConsole({
                     onCapture={(url) => void handleImmediatePhotoReplace('vehicle_photo', url)}
                   />
                   <LiveCameraCapture
-                    label={`Tarjeta de Propiedad${!photos.property_card ? ' (Pendiente)' : ''}`}
-                    helperText="Licencia de tránsito del vehículo."
+                    label={`Tarjeta de Propiedad *${!photos.property_card ? ' (Pendiente)' : ''}`}
+                    helperText="Obligatoria. Licencia de tránsito del vehículo."
                     value={photos.property_card}
                     allowReplace={!photos.property_card || missingDocs.includes('property_card') || effectiveVerification === 'RECHAZADO'}
                     busy={replacingDoc === 'property_card'}
@@ -2734,11 +2786,20 @@ export function DriverConsole({
                   }
                   className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white font-mono-tabular uppercase font-bold tracking-[0.16em] text-sm text-[#111827]"
                 />
+
+                <LiveCameraCapture
+                  label="Foto de placa en vivo *"
+                  helperText={`Obligatoria. Guardada en kyc-documentos/{userId}/${newVehicleType}/...`}
+                  value={newVehiclePhotos.plate_photo}
+                  onCapture={(url) =>
+                    setNewVehiclePhotos((prev) => ({ ...prev, plate_photo: url }))
+                  }
+                />
               </div>
 
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Marca</label>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Marca *</label>
                   <input
                     type="text"
                     required
@@ -2748,7 +2809,7 @@ export function DriverConsole({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Modelo</label>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Modelo *</label>
                   <input
                     type="text"
                     required
@@ -2758,12 +2819,13 @@ export function DriverConsole({
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Color</label>
+                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Color *</label>
                   <input
                     type="text"
                     required
                     value={newVehicleColor}
                     onChange={(e) => setNewVehicleColor(e.target.value)}
+                    placeholder="Ej. Blanco"
                     className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 text-xs"
                   />
                 </div>
@@ -2771,49 +2833,67 @@ export function DriverConsole({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <LiveCameraCapture
-                  label="Foto del vehículo / moto"
-                  helperText="Fotografía clara de cuerpo entero del vehículo."
+                  label="Foto del vehículo / moto *"
+                  helperText="Obligatoria. Fotografía completa donde se vea el vehículo."
                   value={newVehiclePhotos.vehicle_photo}
                   onCapture={(url) =>
                     setNewVehiclePhotos((prev) => ({ ...prev, vehicle_photo: url }))
                   }
                 />
                 <LiveCameraCapture
-                  label="SOAT del vehículo (opcional)"
-                  helperText="Póliza vigente del vehículo."
-                  value={newVehiclePhotos.soat}
-                  onCapture={(url) => setNewVehiclePhotos((prev) => ({ ...prev, soat: url }))}
-                />
-                <LiveCameraCapture
-                  label="Tarjeta de propiedad (opcional)"
-                  helperText="Licencia de tránsito del vehículo."
+                  label="Tarjeta de Propiedad *"
+                  helperText="Obligatoria. Licencia de tránsito del vehículo."
                   value={newVehiclePhotos.property_card}
                   onCapture={(url) =>
                     setNewVehiclePhotos((prev) => ({ ...prev, property_card: url }))
                   }
                 />
+                <LiveCameraCapture
+                  label="SOAT del vehículo"
+                  helperText="Póliza SOAT vigente del vehículo."
+                  value={newVehiclePhotos.soat}
+                  onCapture={(url) => setNewVehiclePhotos((prev) => ({ ...prev, soat: url }))}
+                />
                 <div className="rounded-2xl border border-[#FEF08A] bg-[#FFFBEB] p-3 space-y-2">
                   <div>
                     <label className="block text-[11px] font-bold text-[#111827] mb-1">
-                      Vencimiento SOAT
+                      Vencimiento SOAT *
                     </label>
                     <input
                       type="date"
+                      required
                       value={newVehicleSoatExpiry}
                       onChange={(e) => setNewVehicleSoatExpiry(e.target.value)}
                       className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
                     />
+                    {newVehicleSoatExpiry && (() => {
+                      const st = evaluateDocumentExpiration(newVehicleSoatExpiry, 'SOAT');
+                      return (
+                        <div className={`mt-1 inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${st.badgeClass}`}>
+                          {st.label}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div>
                     <label className="block text-[11px] font-bold text-[#111827] mb-1">
-                      Vencimiento Tecnomecánica
+                      Vencimiento Tecnomecánica *
                     </label>
                     <input
                       type="date"
+                      required
                       value={newVehicleTecnoExpiry}
                       onChange={(e) => setNewVehicleTecnoExpiry(e.target.value)}
                       className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
                     />
+                    {newVehicleTecnoExpiry && (() => {
+                      const st = evaluateDocumentExpiration(newVehicleTecnoExpiry, 'Tecnomecánica');
+                      return (
+                        <div className={`mt-1 inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${st.badgeClass}`}>
+                          {st.label}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>

@@ -238,6 +238,8 @@ export interface AdditionalVehiclePayload {
   motoBrand: string;
   motoModel: string;
   motoColor: string;
+  soatVencimiento?: string;
+  tecnomecanicaVencimiento?: string;
   photos?: Partial<Record<KycDocType, string>>;
 }
 
@@ -255,6 +257,8 @@ export async function registerWithPhonePassword(payload: {
   motoBrand?: string;
   motoModel?: string;
   motoColor?: string;
+  soatVencimiento?: string;
+  tecnomecanicaVencimiento?: string;
   photos?: Partial<Record<KycDocType, string>>;
   licenseExpiry?: string;
   secondVehicle?: AdditionalVehiclePayload | null;
@@ -308,6 +312,8 @@ export async function submitKycRegistration(payload: {
   ratePerMinute?: number;
   photos: Partial<Record<KycDocType, string>>;
   licenseExpiry?: string;
+  soatVencimiento?: string;
+  tecnomecanicaVencimiento?: string;
   secondVehicle?: AdditionalVehiclePayload | null;
   aceptoTerminos: boolean;
   fechaAceptacionTerminos: string;

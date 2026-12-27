@@ -98,12 +98,16 @@ CREATE TRIGGER trg_usuarios_updated_at
 CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
   plate TEXT PRIMARY KEY,
   driver_uid TEXT NOT NULL REFERENCES public.usuarios(uid) ON DELETE CASCADE,
+  usuario_id TEXT REFERENCES public.usuarios(uid) ON DELETE CASCADE,
   driver_name TEXT NOT NULL DEFAULT '',
   driver_photo TEXT NOT NULL DEFAULT '',
   driver_badge_code TEXT NOT NULL DEFAULT '',
+  vehicle_type TEXT NOT NULL DEFAULT 'moto',
+  tipo_vehiculo TEXT NOT NULL DEFAULT 'moto',
   moto_brand TEXT NOT NULL DEFAULT '',
   moto_model TEXT NOT NULL DEFAULT 'Moto',
   moto_color TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT 'Bogotá',
   base_fare INTEGER NOT NULL DEFAULT 2000 CHECK (base_fare >= 500 AND base_fare <= 50000),
   rate_per_minute INTEGER NOT NULL DEFAULT 450 CHECK (rate_per_minute >= 100 AND rate_per_minute <= 10000),
@@ -128,6 +132,7 @@ CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
   soat_path TEXT NOT NULL DEFAULT '',
   soat_vencimiento DATE,
   tecnomecanica_vencimiento DATE,
+  tecno_vencimiento DATE,
   tarjeta_propiedad_path TEXT NOT NULL DEFAULT '',
   selfie_con_cedula_path TEXT NOT NULL DEFAULT '',
   plate_photo_path TEXT NOT NULL DEFAULT '',
@@ -139,15 +144,21 @@ CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
 );
 
 ALTER TABLE public.vehiculos_documentos
+  ADD COLUMN IF NOT EXISTS usuario_id TEXT,
+  ADD COLUMN IF NOT EXISTS vehicle_type TEXT NOT NULL DEFAULT 'moto',
+  ADD COLUMN IF NOT EXISTS tipo_vehiculo TEXT NOT NULL DEFAULT 'moto',
+  ADD COLUMN IF NOT EXISTS color TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS permiso_provisional_hasta TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS plate_photo_path TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS foto_vehiculo_path TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS soat_vencimiento DATE,
   ADD COLUMN IF NOT EXISTS tecnomecanica_vencimiento DATE,
+  ADD COLUMN IF NOT EXISTS tecno_vencimiento DATE,
   ADD COLUMN IF NOT EXISTS licencia_conduccion_url TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS licencia_vencimiento DATE;
 
 CREATE INDEX IF NOT EXISTS idx_vehiculos_driver_uid ON public.vehiculos_documentos (driver_uid);
+CREATE INDEX IF NOT EXISTS idx_vehiculos_usuario_tipo ON public.vehiculos_documentos (usuario_id, tipo_vehiculo);
 CREATE INDEX IF NOT EXISTS idx_vehiculos_disponibilidad
   ON public.vehiculos_documentos (is_available, verification_status, is_blocked);
 

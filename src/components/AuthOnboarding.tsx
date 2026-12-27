@@ -24,6 +24,7 @@ import type { User as FirebaseUser } from 'firebase/auth';
 import {
   BLUEPRINT_LIMITS,
   DEFAULT_OFFICIAL_TARIFF,
+  evaluateDocumentExpiration,
   evaluateLicenseExpiration,
   getTariffForVehicle,
   KYC_DOC_LABELS,
@@ -297,6 +298,8 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
   const [regMotoColor, setRegMotoColor] = useState(VEHICLE_PRESETS.moto.color);
   const [regPhotos, setRegPhotos] = useState<Partial<Record<KycDocType, string>>>({});
   const [regLicenseExpiry, setRegLicenseExpiry] = useState('');
+  const [regSoatExpiry, setRegSoatExpiry] = useState('');
+  const [regTecnoExpiry, setRegTecnoExpiry] = useState('');
   const [manualPlateMode, setManualPlateMode] = useState(false);
   const [plateScannerTarget, setPlateScannerTarget] = useState<'primary' | 'secondary' | null>(null);
 
@@ -308,6 +311,8 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
   const [secMotoModel, setSecMotoModel] = useState(VEHICLE_PRESETS.carro.model);
   const [secMotoColor, setSecMotoColor] = useState(VEHICLE_PRESETS.carro.color);
   const [secPhotos, setSecPhotos] = useState<Partial<Record<KycDocType, string>>>({});
+  const [secSoatExpiry, setSecSoatExpiry] = useState('');
+  const [secTecnoExpiry, setSecTecnoExpiry] = useState('');
   const [secManualPlateMode, setSecManualPlateMode] = useState(false);
 
   const [submittingPhoneReg, setSubmittingPhoneReg] = useState(false);
@@ -467,6 +472,26 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
       );
       return;
     }
+    if (!regPhotos.plate_photo) {
+      setLocalError('Debes tomar la Foto de placa en vivo de tu vehículo.');
+      return;
+    }
+    if (!regPhotos.vehicle_photo) {
+      setLocalError('Debes subir la Foto del vehículo / moto.');
+      return;
+    }
+    if (!regPhotos.property_card) {
+      setLocalError('Debes subir la Tarjeta de Propiedad del vehículo.');
+      return;
+    }
+    if (!regSoatExpiry) {
+      setLocalError('Debes ingresar la fecha de vencimiento del SOAT de tu vehículo.');
+      return;
+    }
+    if (!regTecnoExpiry) {
+      setLocalError('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
+      return;
+    }
     if (!regPhotos.driver_license) {
       setLocalError('Debes subir la Foto de la Licencia de Conducción (Pase).');
       return;
@@ -493,12 +518,34 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
         setLocalError('Ingresa la marca y el color de tu segundo vehículo.');
         return;
       }
+      if (!secPhotos.plate_photo) {
+        setLocalError('Debes tomar la Foto de placa en vivo de tu segundo vehículo.');
+        return;
+      }
+      if (!secPhotos.vehicle_photo) {
+        setLocalError('Debes subir la Foto del segundo vehículo / moto.');
+        return;
+      }
+      if (!secPhotos.property_card) {
+        setLocalError('Debes subir la Tarjeta de Propiedad del segundo vehículo.');
+        return;
+      }
+      if (!secSoatExpiry) {
+        setLocalError('Debes ingresar la fecha de vencimiento del SOAT de tu segundo vehículo.');
+        return;
+      }
+      if (!secTecnoExpiry) {
+        setLocalError('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica de tu segundo vehículo.');
+        return;
+      }
       secondVehiclePayload = {
         plate: cleanSecPlate,
         vehicleType: secVehicleType,
         motoBrand: secMotoBrand.trim(),
         motoModel: secMotoModel.trim() || VEHICLE_PRESETS[secVehicleType].model,
         motoColor: secMotoColor.trim(),
+        soatVencimiento: secSoatExpiry,
+        tecnomecanicaVencimiento: secTecnoExpiry,
         photos: secPhotos,
       };
     }
@@ -524,6 +571,8 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
         motoBrand: regMotoBrand.trim(),
         motoModel: regMotoModel.trim() || VEHICLE_PRESETS[regVehicleType].model,
         motoColor: regMotoColor.trim(),
+        soatVencimiento: regSoatExpiry,
+        tecnomecanicaVencimiento: regTecnoExpiry,
         photos: regPhotos,
         licenseExpiry: regLicenseExpiry,
         secondVehicle: secondVehiclePayload,
@@ -1404,9 +1453,16 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                     className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white font-mono-tabular uppercase font-bold tracking-[0.16em] text-sm text-[#111827]"
                   />
 
+                  <LiveCameraCapture
+                    label="Foto de placa en vivo *"
+                    helperText="Obligatoria. Se guarda en la carpeta exclusiva de este vehículo."
+                    value={regPhotos.plate_photo}
+                    onCapture={(url) => setRegPhotos((prev) => ({ ...prev, plate_photo: url }))}
+                  />
+
                   <div className="grid grid-cols-3 gap-2.5">
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Marca</label>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Marca *</label>
                       <input
                         type="text"
                         required
@@ -1416,7 +1472,7 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Modelo</label>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Modelo *</label>
                       <input
                         type="text"
                         required
@@ -1426,12 +1482,13 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Color</label>
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">Color *</label>
                       <input
                         type="text"
                         required
                         value={regMotoColor}
                         onChange={(e) => setRegMotoColor(e.target.value)}
+                        placeholder="Ej. Negro Mate"
                         className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
                       />
                     </div>
@@ -1560,54 +1617,109 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
 
                       <div className="grid grid-cols-3 gap-2">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Marca</label>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Marca *</label>
                           <input
                             type="text"
+                            required
                             value={secMotoBrand}
                             onChange={(e) => setSecMotoBrand(e.target.value)}
                             className="w-full min-h-[36px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Modelo</label>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Modelo *</label>
                           <input
                             type="text"
+                            required
                             value={secMotoModel}
                             onChange={(e) => setSecMotoModel(e.target.value)}
                             className="w-full min-h-[36px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Color</label>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Color *</label>
                           <input
                             type="text"
+                            required
                             value={secMotoColor}
                             onChange={(e) => setSecMotoColor(e.target.value)}
+                            placeholder="Ej. Blanco"
                             className="w-full min-h-[36px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
                           />
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                          <label className="block text-[11px] font-bold text-[#111827]">
+                            Vencimiento SOAT (2º vehículo) *
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={secSoatExpiry}
+                            onChange={(e) => setSecSoatExpiry(e.target.value)}
+                            className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                          />
+                          {secSoatExpiry && (() => {
+                            const st = evaluateDocumentExpiration(secSoatExpiry, 'SOAT');
+                            return (
+                              <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${st.badgeClass}`}>
+                                {st.label}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                        <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                          <label className="block text-[11px] font-bold text-[#111827]">
+                            Vencimiento Tecnomecánica (2º vehículo) *
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={secTecnoExpiry}
+                            onChange={(e) => setSecTecnoExpiry(e.target.value)}
+                            className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                          />
+                          {secTecnoExpiry && (() => {
+                            const st = evaluateDocumentExpiration(secTecnoExpiry, 'Tecnomecánica');
+                            return (
+                              <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${st.badgeClass}`}>
+                                {st.label}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                         <LiveCameraCapture
-                          label="Foto del 2º vehículo / moto (opcional)"
-                          helperText="Fotografía clara de cuerpo entero del vehículo."
+                          label="Foto de placa en vivo (2º vehículo) *"
+                          helperText="Obligatoria. Guardada en la subcarpeta del 2º vehículo."
+                          value={secPhotos.plate_photo}
+                          onCapture={(url) =>
+                            setSecPhotos((prev) => ({ ...prev, plate_photo: url }))
+                          }
+                        />
+                        <LiveCameraCapture
+                          label="Foto del 2º vehículo / moto *"
+                          helperText="Obligatoria. Fotografía completa donde se vea el vehículo."
                           value={secPhotos.vehicle_photo}
                           onCapture={(url) =>
                             setSecPhotos((prev) => ({ ...prev, vehicle_photo: url }))
                           }
                         />
                         <LiveCameraCapture
-                          label="SOAT del 2º vehículo (opcional)"
-                          helperText="Puedes subirlo ahora o después."
-                          value={secPhotos.soat}
-                          onCapture={(url) => setSecPhotos((prev) => ({ ...prev, soat: url }))}
-                        />
-                        <LiveCameraCapture
-                          label="Tarjeta de propiedad 2º (opcional)"
-                          helperText="Licencia de tránsito del 2º vehículo."
+                          label="Tarjeta de Propiedad (2º vehículo) *"
+                          helperText="Obligatoria. Licencia de tránsito del 2º vehículo."
                           value={secPhotos.property_card}
                           onCapture={(url) => setSecPhotos((prev) => ({ ...prev, property_card: url }))}
+                        />
+                        <LiveCameraCapture
+                          label="Foto SOAT del 2º vehículo"
+                          helperText="Póliza SOAT del 2º vehículo."
+                          value={secPhotos.soat}
+                          onCapture={(url) => setSecPhotos((prev) => ({ ...prev, soat: url }))}
                         />
                       </div>
                     </div>
@@ -1618,19 +1730,61 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                 <div className="space-y-3">
                   <div>
                     <div className="text-xs font-bold text-[#111827]">
-                      3. Documentos para aprobación del Administrador (SOAT / Licencia / Cédula)
+                      3. Documentos obligatorios del vehículo y conductor
                     </div>
                     <p className="text-[11px] text-slate-500">
-                      Captura tus documentos con cámara en vivo. Tu cuenta quedará pendiente hasta revisión del Administrador.
+                      Cada foto del vehículo se guarda por separado en kyc-documentos/{'{userId}'}/{regVehicleType}/...
                     </p>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <LiveCameraCapture
-                      label="SOAT vigente"
-                      helperText="Captura nítida de tu SOAT."
-                      value={regPhotos.soat}
-                      onCapture={(url) => setRegPhotos((prev) => ({ ...prev, soat: url }))}
-                    />
+                    <div className="space-y-2">
+                      <LiveCameraCapture
+                        label="SOAT vigente"
+                        helperText="Captura nítida de tu póliza SOAT."
+                        value={regPhotos.soat}
+                        onCapture={(url) => setRegPhotos((prev) => ({ ...prev, soat: url }))}
+                      />
+                      <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                        <label className="block text-[11px] font-bold text-[#111827]">
+                          Fecha de vencimiento del SOAT *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={regSoatExpiry}
+                          onChange={(e) => setRegSoatExpiry(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                        />
+                        {regSoatExpiry && (() => {
+                          const status = evaluateDocumentExpiration(regSoatExpiry, 'SOAT');
+                          return (
+                            <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${status.badgeClass}`}>
+                              {status.label}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                      <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                        <label className="block text-[11px] font-bold text-[#111827]">
+                          Fecha de vencimiento Revisión Tecnomecánica *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={regTecnoExpiry}
+                          onChange={(e) => setRegTecnoExpiry(e.target.value)}
+                          className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                        />
+                        {regTecnoExpiry && (() => {
+                          const status = evaluateDocumentExpiration(regTecnoExpiry, 'Tecnomecánica');
+                          return (
+                            <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${status.badgeClass}`}>
+                              {status.label}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    </div>
                     <div className="space-y-2">
                       <LiveCameraCapture
                         label="Foto de la Licencia de Conducción (Pase) *"
@@ -1660,6 +1814,18 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                       </div>
                     </div>
                     <LiveCameraCapture
+                      label="Foto del vehículo / moto *"
+                      helperText="Obligatoria. Foto completa donde se vea el vehículo."
+                      value={regPhotos.vehicle_photo}
+                      onCapture={(url) => setRegPhotos((prev) => ({ ...prev, vehicle_photo: url }))}
+                    />
+                    <LiveCameraCapture
+                      label="Tarjeta de Propiedad *"
+                      helperText="Obligatoria. Licencia de tránsito del vehículo."
+                      value={regPhotos.property_card}
+                      onCapture={(url) => setRegPhotos((prev) => ({ ...prev, property_card: url }))}
+                    />
+                    <LiveCameraCapture
                       label="Cédula (Frente)"
                       helperText="Cara frontal de tu cédula."
                       value={regPhotos.cedula_front}
@@ -1670,18 +1836,6 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                       helperText="Respaldo de tu cédula."
                       value={regPhotos.cedula_back}
                       onCapture={(url) => setRegPhotos((prev) => ({ ...prev, cedula_back: url }))}
-                    />
-                    <LiveCameraCapture
-                      label="Foto del vehículo / moto"
-                      helperText="Fotografía clara de cuerpo entero del vehículo."
-                      value={regPhotos.vehicle_photo}
-                      onCapture={(url) => setRegPhotos((prev) => ({ ...prev, vehicle_photo: url }))}
-                    />
-                    <LiveCameraCapture
-                      label="Tarjeta de Propiedad"
-                      helperText="Licencia de tránsito del vehículo."
-                      value={regPhotos.property_card}
-                      onCapture={(url) => setRegPhotos((prev) => ({ ...prev, property_card: url }))}
                     />
                     <LiveCameraCapture
                       label="Selfie con cédula"
@@ -1894,6 +2048,8 @@ export function RegistrationForm({
 
   const [photos, setPhotos] = useState<Partial<Record<KycDocType, string>>>({});
   const [licenseExpiry, setLicenseExpiry] = useState('');
+  const [soatExpiry, setSoatExpiry] = useState('');
+  const [tecnoExpiry, setTecnoExpiry] = useState('');
   const [savingAll, setSavingAll] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [plateScannerTarget, setPlateScannerTarget] = useState<'primary' | 'secondary' | null>(null);
@@ -1905,6 +2061,8 @@ export function RegistrationForm({
   const [secMotoModel, setSecMotoModel] = useState(VEHICLE_PRESETS.carro.model);
   const [secMotoColor, setSecMotoColor] = useState(VEHICLE_PRESETS.carro.color);
   const [secPhotos, setSecPhotos] = useState<Partial<Record<KycDocType, string>>>({});
+  const [secSoatExpiry, setSecSoatExpiry] = useState('');
+  const [secTecnoExpiry, setSecTecnoExpiry] = useState('');
   const [secManualPlateMode, setSecManualPlateMode] = useState(false);
   const [aceptoTerminos, setAceptoTerminos] = useState(false);
   const [fechaAceptacionTerminos, setFechaAceptacionTerminos] = useState<string | null>(null);
@@ -2031,6 +2189,8 @@ export function RegistrationForm({
   };
 
   const driverStep3DocTypes: readonly KycDocType[] = [
+    'plate_photo',
+    'vehicle_photo',
     'cedula_front',
     'cedula_back',
     'driver_license',
@@ -2057,6 +2217,26 @@ export function RegistrationForm({
       );
       return;
     }
+    if (!photos.plate_photo) {
+      setErrorMsg('Debes tomar la Foto de placa en vivo de tu vehículo.');
+      return;
+    }
+    if (!photos.vehicle_photo) {
+      setErrorMsg('Debes subir la Foto del vehículo / moto.');
+      return;
+    }
+    if (!photos.property_card) {
+      setErrorMsg('Debes subir la Tarjeta de Propiedad del vehículo.');
+      return;
+    }
+    if (!soatExpiry) {
+      setErrorMsg('Debes ingresar la fecha de vencimiento del SOAT de tu vehículo.');
+      return;
+    }
+    if (!tecnoExpiry) {
+      setErrorMsg('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
+      return;
+    }
     if (!photos.driver_license) {
       setErrorMsg('Debes subir la Foto de la Licencia de Conducción (Pase).');
       return;
@@ -2080,6 +2260,26 @@ export function RegistrationForm({
       }
       if (secMotoBrand.trim().length < 2 || secMotoColor.trim().length < 2) {
         setErrorMsg('Ingresa la marca y el color de tu segundo vehículo.');
+        return;
+      }
+      if (!secPhotos.plate_photo) {
+        setErrorMsg('Debes tomar la Foto de placa en vivo de tu segundo vehículo.');
+        return;
+      }
+      if (!secPhotos.vehicle_photo) {
+        setErrorMsg('Debes subir la Foto del segundo vehículo / moto.');
+        return;
+      }
+      if (!secPhotos.property_card) {
+        setErrorMsg('Debes subir la Tarjeta de Propiedad del segundo vehículo.');
+        return;
+      }
+      if (!secSoatExpiry) {
+        setErrorMsg('Debes ingresar la fecha de vencimiento del SOAT de tu segundo vehículo.');
+        return;
+      }
+      if (!secTecnoExpiry) {
+        setErrorMsg('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica de tu segundo vehículo.');
         return;
       }
     }
@@ -2108,6 +2308,8 @@ export function RegistrationForm({
             motoBrand: secMotoBrand.trim(),
             motoModel: secMotoModel.trim() || VEHICLE_PRESETS[secVehicleType].model,
             motoColor: secMotoColor.trim(),
+            soatVencimiento: secSoatExpiry,
+            tecnomecanicaVencimiento: secTecnoExpiry,
             photos: secPhotos,
           }
         : null;
@@ -2129,6 +2331,8 @@ export function RegistrationForm({
         motoColor: motoColor.trim(),
         photos,
         licenseExpiry: isDriverRole ? licenseExpiry : undefined,
+        soatVencimiento: isDriverRole ? soatExpiry : undefined,
+        tecnomecanicaVencimiento: isDriverRole ? tecnoExpiry : undefined,
         secondVehicle: secondVehiclePayload,
         aceptoTerminos: true,
         fechaAceptacionTerminos: acceptedIso,
@@ -2971,10 +3175,17 @@ export function RegistrationForm({
                       </div>
                     )}
                   </div>
+
+                  <LiveCameraCapture
+                    label="Foto de placa en vivo *"
+                    helperText="Obligatoria. Capturada al escanear arriba o directamente aquí."
+                    value={photos.plate_photo}
+                    onCapture={(url) => setCapturedPhoto('plate_photo', url)}
+                  />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Marca</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Marca *</label>
                   <input
                     type="text"
                     required
@@ -2987,7 +3198,7 @@ export function RegistrationForm({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Modelo / Línea</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Modelo / Línea *</label>
                   <input
                     type="text"
                     required
@@ -3000,7 +3211,7 @@ export function RegistrationForm({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Color</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">Color *</label>
                   <input
                     type="text"
                     required
@@ -3146,54 +3357,109 @@ export function RegistrationForm({
 
                       <div className="grid grid-cols-3 gap-2">
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Marca</label>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Marca *</label>
                           <input
                             type="text"
+                            required
                             value={secMotoBrand}
                             onChange={(e) => setSecMotoBrand(e.target.value)}
                             className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Modelo</label>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Modelo *</label>
                           <input
                             type="text"
+                            required
                             value={secMotoModel}
                             onChange={(e) => setSecMotoModel(e.target.value)}
                             className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
                           />
                         </div>
                         <div>
-                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Color</label>
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">Color *</label>
                           <input
                             type="text"
+                            required
                             value={secMotoColor}
                             onChange={(e) => setSecMotoColor(e.target.value)}
+                            placeholder="Ej. Blanco"
                             className="w-full min-h-[38px] px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs"
                           />
                         </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                        <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                          <label className="block text-[11px] font-bold text-[#111827]">
+                            Vencimiento SOAT (2º vehículo) *
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={secSoatExpiry}
+                            onChange={(e) => setSecSoatExpiry(e.target.value)}
+                            className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                          />
+                          {secSoatExpiry && (() => {
+                            const st = evaluateDocumentExpiration(secSoatExpiry, 'SOAT');
+                            return (
+                              <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${st.badgeClass}`}>
+                                {st.label}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                        <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                          <label className="block text-[11px] font-bold text-[#111827]">
+                            Vencimiento Tecnomecánica (2º vehículo) *
+                          </label>
+                          <input
+                            type="date"
+                            required
+                            value={secTecnoExpiry}
+                            onChange={(e) => setSecTecnoExpiry(e.target.value)}
+                            className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                          />
+                          {secTecnoExpiry && (() => {
+                            const st = evaluateDocumentExpiration(secTecnoExpiry, 'Tecnomecánica');
+                            return (
+                              <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${st.badgeClass}`}>
+                                {st.label}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                         <LiveCameraCapture
-                          label="Foto del 2º vehículo / moto (opcional)"
-                          helperText="Fotografía clara de cuerpo entero del vehículo."
+                          label="Foto de placa en vivo (2º vehículo) *"
+                          helperText="Obligatoria. Guardada en la subcarpeta del 2º vehículo."
+                          value={secPhotos.plate_photo}
+                          onCapture={(url) =>
+                            setSecPhotos((prev) => ({ ...prev, plate_photo: url }))
+                          }
+                        />
+                        <LiveCameraCapture
+                          label="Foto del 2º vehículo / moto *"
+                          helperText="Obligatoria. Fotografía completa donde se vea el vehículo."
                           value={secPhotos.vehicle_photo}
                           onCapture={(url) =>
                             setSecPhotos((prev) => ({ ...prev, vehicle_photo: url }))
                           }
                         />
                         <LiveCameraCapture
-                          label="SOAT del 2º vehículo (opcional)"
-                          helperText="Puedes capturarlo ahora o luego en tu Perfil."
-                          value={secPhotos.soat}
-                          onCapture={(url) => setSecPhotos((prev) => ({ ...prev, soat: url }))}
-                        />
-                        <LiveCameraCapture
-                          label="Tarjeta de propiedad 2º (opcional)"
-                          helperText="Licencia de tránsito del 2º vehículo."
+                          label="Tarjeta de propiedad (2º vehículo) *"
+                          helperText="Obligatoria. Licencia de tránsito del 2º vehículo."
                           value={secPhotos.property_card}
                           onCapture={(url) => setSecPhotos((prev) => ({ ...prev, property_card: url }))}
+                        />
+                        <LiveCameraCapture
+                          label="Foto SOAT del 2º vehículo"
+                          helperText="Póliza SOAT del 2º vehículo."
+                          value={secPhotos.soat}
+                          onCapture={(url) => setSecPhotos((prev) => ({ ...prev, soat: url }))}
                         />
                       </div>
                     </div>
@@ -3256,23 +3522,65 @@ export function RegistrationForm({
                   </div>
                 </div>
 
-                <LiveCameraCapture
-                  label="SOAT vigente"
-                  helperText="Póliza SOAT de la motocicleta registrada."
-                  value={photos.soat}
-                  onCapture={(url) => setCapturedPhoto('soat', url)}
-                />
+                <div className="space-y-2">
+                  <LiveCameraCapture
+                    label="SOAT vigente"
+                    helperText="Póliza SOAT del vehículo registrado."
+                    value={photos.soat}
+                    onCapture={(url) => setCapturedPhoto('soat', url)}
+                  />
+                  <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-3 space-y-1.5">
+                    <label className="block text-xs font-bold text-[#111827]">
+                      Fecha de vencimiento del SOAT *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={soatExpiry}
+                      onChange={(e) => setSoatExpiry(e.target.value)}
+                      className="w-full min-h-[42px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-sm font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                    />
+                    {soatExpiry && (() => {
+                      const status = evaluateDocumentExpiration(soatExpiry, 'SOAT');
+                      return (
+                        <div className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-[11px] font-bold ${status.badgeClass}`}>
+                          {status.label}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                  <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-3 space-y-1.5">
+                    <label className="block text-xs font-bold text-[#111827]">
+                      Fecha de vencimiento Revisión Tecnomecánica *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={tecnoExpiry}
+                      onChange={(e) => setTecnoExpiry(e.target.value)}
+                      className="w-full min-h-[42px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-sm font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
+                    />
+                    {tecnoExpiry && (() => {
+                      const status = evaluateDocumentExpiration(tecnoExpiry, 'Tecnomecánica');
+                      return (
+                        <div className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-[11px] font-bold ${status.badgeClass}`}>
+                          {status.label}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                </div>
 
                 <LiveCameraCapture
-                  label="Foto del vehículo / moto"
-                  helperText="Fotografía clara de cuerpo entero del vehículo."
+                  label="Foto del vehículo / moto *"
+                  helperText="Obligatoria. Fotografía completa donde se vea el vehículo."
                   value={photos.vehicle_photo}
                   onCapture={(url) => setCapturedPhoto('vehicle_photo', url)}
                 />
 
                 <LiveCameraCapture
-                  label="Tarjeta de Propiedad"
-                  helperText="Licencia de tránsito donde figure la placa del vehículo."
+                  label="Tarjeta de Propiedad *"
+                  helperText="Obligatoria. Licencia de tránsito donde figure la placa del vehículo."
                   value={photos.property_card}
                   onCapture={(url) => setCapturedPhoto('property_card', url)}
                 />

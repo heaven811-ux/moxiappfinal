@@ -865,12 +865,16 @@ app.post(
       typeof body.plate === 'string' && body.plate.trim()
         ? body.plate.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
         : undefined;
-    const rawSoatExpiry = body.soatVencimiento ?? body.soatExpiry;
+    const rawSoatExpiry = body.soatVencimiento ?? body.soat_vencimiento ?? body.soatExpiry;
     const soatVencimiento =
       typeof rawSoatExpiry === 'string' && rawSoatExpiry.trim()
         ? normalizeLicenseExpiryDate(rawSoatExpiry)
         : undefined;
-    const rawTecnoExpiry = body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry;
+    const rawTecnoExpiry =
+      body.tecnomecanicaVencimiento ??
+      body.tecnoVencimiento ??
+      body.tecno_vencimiento ??
+      body.tecnomecanicaExpiry;
     const tecnomecanicaVencimiento =
       typeof rawTecnoExpiry === 'string' && rawTecnoExpiry.trim()
         ? normalizeLicenseExpiryDate(rawTecnoExpiry)
@@ -1135,8 +1139,9 @@ app.post(
       typeof body.motoModel === 'string' && body.motoModel.trim()
         ? body.motoModel.trim().slice(0, 50)
         : meta.defaultModel;
+    const rawMotoColor = body.motoColor ?? body.color;
     const motoColor =
-      typeof body.motoColor === 'string' ? body.motoColor.trim().slice(0, 30) : '';
+      typeof rawMotoColor === 'string' ? rawMotoColor.trim().slice(0, 30) : '';
     const setAsActive = body.setAsActive !== false;
     const photos = (body.photos && typeof body.photos === 'object' ? body.photos : {}) as Partial<
       Record<KycDocType, unknown>
@@ -1169,13 +1174,52 @@ app.post(
       }
     }
 
-    const soatVencimiento = normalizeLicenseExpiryDate(body.soatVencimiento ?? body.soatExpiry);
+    const soatVencimiento = normalizeLicenseExpiryDate(
+      body.soatVencimiento ?? body.soat_vencimiento ?? body.soatExpiry
+    );
     const tecnomecanicaVencimiento = normalizeLicenseExpiryDate(
-      body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry
+      body.tecnomecanicaVencimiento ??
+        body.tecnoVencimiento ??
+        body.tecno_vencimiento ??
+        body.tecnomecanicaExpiry
     );
     const licenciaVencimiento = normalizeLicenseExpiryDate(
-      body.licenciaVencimiento ?? body.licenseExpiry
+      body.licenciaVencimiento ?? body.licencia_vencimiento ?? body.licenseExpiry
     );
+
+    const existingVehForPlate = await getVehiculoByPlate(cleanPlate);
+    if (!existingVehForPlate) {
+      if (!isValidLiveImageDataUrl(photos.plate_photo)) {
+        res.status(400).json({
+          error: `Debes capturar la Foto de placa en vivo de tu ${meta.label.toLowerCase()}.`,
+        });
+        return;
+      }
+      if (!isValidLiveImageDataUrl(photos.vehicle_photo)) {
+        res.status(400).json({
+          error: `Debes subir la Foto completa de tu ${meta.label.toLowerCase()}.`,
+        });
+        return;
+      }
+      if (!isValidLiveImageDataUrl(photos.property_card)) {
+        res.status(400).json({
+          error: `Debes subir la Tarjeta de Propiedad de tu ${meta.label.toLowerCase()}.`,
+        });
+        return;
+      }
+    }
+    if (!soatVencimiento) {
+      res.status(400).json({
+        error: `Ingresa la fecha de vencimiento del SOAT de tu ${meta.label.toLowerCase()}.`,
+      });
+      return;
+    }
+    if (!tecnomecanicaVencimiento) {
+      res.status(400).json({
+        error: `Ingresa la fecha de vencimiento de la Revisión Tecnomecánica de tu ${meta.label.toLowerCase()}.`,
+      });
+      return;
+    }
 
     const result = await registerOrUpdateDriverVehicle({
       uid: req.authUser!.uid,
@@ -2650,7 +2694,11 @@ app.post(
       motoModel: string;
       motoColor: string;
       photos?: Partial<Record<KycDocType, unknown>>;
+      soatVencimiento?: string | null;
+      tecnomecanicaVencimiento?: string | null;
     } | null = null;
+    let driverSoatExpiry: string | null = null;
+    let driverTecnoExpiry: string | null = null;
 
     if (role === 'driver') {
       documentNumber =
@@ -2669,14 +2717,15 @@ app.post(
         typeof body.plate === 'string'
           ? body.plate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
           : '';
-      vehicleType = parseOptionalVehicleType(body.vehicleType) || 'moto';
+      vehicleType = parseOptionalVehicleType(body.vehicleType ?? body.tipo_vehiculo) || 'moto';
       const vMeta = VEHICLE_TYPE_META[vehicleType];
       motoBrand = typeof body.motoBrand === 'string' ? body.motoBrand.trim().slice(0, 40) : '';
       motoModel =
         typeof body.motoModel === 'string' && body.motoModel.trim()
           ? body.motoModel.trim().slice(0, 50)
           : vMeta.defaultModel;
-      motoColor = typeof body.motoColor === 'string' ? body.motoColor.trim().slice(0, 30) : '';
+      const rawColor = body.motoColor ?? body.color;
+      motoColor = typeof rawColor === 'string' ? rawColor.trim().slice(0, 30) : '';
 
       if (documentNumber.length < 5) {
         res.status(400).json({ error: 'Ingresa tu número de Cédula de Ciudadanía.' });
@@ -2701,6 +2750,45 @@ app.post(
       if (!isValidLiveImageDataUrl(photos.profile_live)) {
         res.status(400).json({
           error: 'Debes tomarte tu foto selfie en vivo directamente con la cámara.',
+        });
+        return;
+      }
+      if (!isValidLiveImageDataUrl(photos.plate_photo)) {
+        res.status(400).json({
+          error: 'Debes capturar la Foto de placa en vivo de tu vehículo.',
+        });
+        return;
+      }
+      if (!isValidLiveImageDataUrl(photos.vehicle_photo)) {
+        res.status(400).json({
+          error: 'Debes subir la Foto completa del vehículo / moto.',
+        });
+        return;
+      }
+      if (!isValidLiveImageDataUrl(photos.property_card)) {
+        res.status(400).json({
+          error: 'Debes subir la foto de la Tarjeta de Propiedad de tu vehículo.',
+        });
+        return;
+      }
+      driverSoatExpiry = normalizeLicenseExpiryDate(
+        body.soatVencimiento ?? body.soat_vencimiento ?? body.soatExpiry
+      );
+      if (!driverSoatExpiry) {
+        res.status(400).json({
+          error: 'Ingresa la fecha de vencimiento del SOAT de tu vehículo.',
+        });
+        return;
+      }
+      driverTecnoExpiry = normalizeLicenseExpiryDate(
+        body.tecnomecanicaVencimiento ??
+          body.tecnoVencimiento ??
+          body.tecno_vencimiento ??
+          body.tecnomecanicaExpiry
+      );
+      if (!driverTecnoExpiry) {
+        res.status(400).json({
+          error: 'Ingresa la fecha de vencimiento de la Revisión Tecnomecánica de tu vehículo.',
         });
         return;
       }
@@ -2741,17 +2829,27 @@ app.post(
             ? sv.plate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
             : '';
         if (svPlate.length > 0) {
-          const svType = parseOptionalVehicleType(sv.vehicleType) || 'carro';
+          const svType = parseOptionalVehicleType(sv.vehicleType ?? sv.tipo_vehiculo) || 'carro';
           const svMeta = VEHICLE_TYPE_META[svType];
           const svBrand = typeof sv.motoBrand === 'string' ? sv.motoBrand.trim().slice(0, 40) : '';
           const svModel =
             typeof sv.motoModel === 'string' && sv.motoModel.trim()
               ? sv.motoModel.trim().slice(0, 50)
               : svMeta.defaultModel;
-          const svColor = typeof sv.motoColor === 'string' ? sv.motoColor.trim().slice(0, 30) : '';
+          const rawSvColor = sv.motoColor ?? sv.color;
+          const svColor = typeof rawSvColor === 'string' ? rawSvColor.trim().slice(0, 30) : '';
           const svPhotos = (sv.photos && typeof sv.photos === 'object' ? sv.photos : {}) as Partial<
             Record<KycDocType, unknown>
           >;
+          const svSoat = normalizeLicenseExpiryDate(
+            sv.soatVencimiento ?? sv.soat_vencimiento ?? sv.soatExpiry
+          );
+          const svTecno = normalizeLicenseExpiryDate(
+            sv.tecnomecanicaVencimiento ??
+              sv.tecnoVencimiento ??
+              sv.tecno_vencimiento ??
+              sv.tecnomecanicaExpiry
+          );
           if (!isValidPlate(svPlate) || svPlate === plate) {
             res.status(400).json({
               error:
@@ -2781,6 +2879,36 @@ app.post(
               return;
             }
           }
+          if (!isValidLiveImageDataUrl(svPhotos.plate_photo)) {
+            res.status(400).json({
+              error: `Captura la Foto de placa en vivo de tu segundo vehículo (${svMeta.label.toLowerCase()}).`,
+            });
+            return;
+          }
+          if (!isValidLiveImageDataUrl(svPhotos.vehicle_photo)) {
+            res.status(400).json({
+              error: `Sube la Foto completa de tu segundo vehículo (${svMeta.label.toLowerCase()}).`,
+            });
+            return;
+          }
+          if (!isValidLiveImageDataUrl(svPhotos.property_card)) {
+            res.status(400).json({
+              error: `Sube la Tarjeta de Propiedad de tu segundo vehículo (${svMeta.label.toLowerCase()}).`,
+            });
+            return;
+          }
+          if (!svSoat) {
+            res.status(400).json({
+              error: `Ingresa la fecha de vencimiento del SOAT de tu segundo vehículo.`,
+            });
+            return;
+          }
+          if (!svTecno) {
+            res.status(400).json({
+              error: `Ingresa la fecha de vencimiento de la Tecnomecánica de tu segundo vehículo.`,
+            });
+            return;
+          }
           secondVehicle = {
             plate: svPlate,
             vehicleType: svType,
@@ -2788,6 +2916,8 @@ app.post(
             motoModel: svModel,
             motoColor: svColor,
             photos: svPhotos,
+            soatVencimiento: svSoat,
+            tecnomecanicaVencimiento: svTecno,
           };
         }
       }
@@ -2868,6 +2998,8 @@ app.post(
         role === 'driver'
           ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
           : null,
+      soatVencimiento: role === 'driver' ? driverSoatExpiry : null,
+      tecnomecanicaVencimiento: role === 'driver' ? driverTecnoExpiry : null,
       secondVehicle,
       forceInitialSubmit: true,
       initialAccountStatus: 'PENDIENTE_VERIFICACION',
@@ -3098,10 +3230,11 @@ app.post(
       typeof body.plate === 'string'
         ? body.plate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
         : '';
-    const vehicleType = parseOptionalVehicleType(body.vehicleType) || 'moto';
+    const vehicleType = parseOptionalVehicleType(body.vehicleType ?? body.tipo_vehiculo) || 'moto';
     const motoBrand = typeof body.motoBrand === 'string' ? body.motoBrand.trim().slice(0, 40) : '';
     const motoModel = typeof body.motoModel === 'string' ? body.motoModel.trim().slice(0, 50) : '';
-    const motoColor = typeof body.motoColor === 'string' ? body.motoColor.trim().slice(0, 30) : '';
+    const rawColor = body.motoColor ?? body.color;
+    const motoColor = typeof rawColor === 'string' ? rawColor.trim().slice(0, 30) : '';
     const photos = (body.photos && typeof body.photos === 'object' ? body.photos : {}) as Partial<
       Record<KycDocType, unknown>
     >;
@@ -3151,6 +3284,8 @@ app.post(
       motoModel: string;
       motoColor: string;
       photos?: Partial<Record<KycDocType, unknown>>;
+      soatVencimiento?: string | null;
+      tecnomecanicaVencimiento?: string | null;
     } | null = null;
     if (isDriverRole) {
       const vMeta = VEHICLE_TYPE_META[vehicleType];
@@ -3171,17 +3306,27 @@ app.post(
             ? sv.plate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
             : '';
         if (svPlate.length > 0) {
-          const svType = parseOptionalVehicleType(sv.vehicleType) || 'carro';
+          const svType = parseOptionalVehicleType(sv.vehicleType ?? sv.tipo_vehiculo) || 'carro';
           const svMeta = VEHICLE_TYPE_META[svType];
           const svBrand = typeof sv.motoBrand === 'string' ? sv.motoBrand.trim().slice(0, 40) : '';
           const svModel =
             typeof sv.motoModel === 'string' && sv.motoModel.trim()
               ? sv.motoModel.trim().slice(0, 50)
               : svMeta.defaultModel;
-          const svColor = typeof sv.motoColor === 'string' ? sv.motoColor.trim().slice(0, 30) : '';
+          const rawSvColor = sv.motoColor ?? sv.color;
+          const svColor = typeof rawSvColor === 'string' ? rawSvColor.trim().slice(0, 30) : '';
           const svPhotos = (sv.photos && typeof sv.photos === 'object' ? sv.photos : {}) as Partial<
             Record<KycDocType, unknown>
           >;
+          const svSoat = normalizeLicenseExpiryDate(
+            sv.soatVencimiento ?? sv.soat_vencimiento ?? sv.soatExpiry
+          );
+          const svTecno = normalizeLicenseExpiryDate(
+            sv.tecnomecanicaVencimiento ??
+              sv.tecnoVencimiento ??
+              sv.tecno_vencimiento ??
+              sv.tecnomecanicaExpiry
+          );
           if (!isValidPlate(svPlate) || svPlate === plate) {
             res.status(400).json({
               error:
@@ -3211,6 +3356,36 @@ app.post(
               return;
             }
           }
+          if (!isValidLiveImageDataUrl(svPhotos.plate_photo)) {
+            res.status(400).json({
+              error: `Captura la Foto de placa en vivo de tu segundo vehículo (${svMeta.label.toLowerCase()}).`,
+            });
+            return;
+          }
+          if (!isValidLiveImageDataUrl(svPhotos.vehicle_photo)) {
+            res.status(400).json({
+              error: `Sube la Foto completa de tu segundo vehículo (${svMeta.label.toLowerCase()}).`,
+            });
+            return;
+          }
+          if (!isValidLiveImageDataUrl(svPhotos.property_card)) {
+            res.status(400).json({
+              error: `Sube la Tarjeta de Propiedad de tu segundo vehículo (${svMeta.label.toLowerCase()}).`,
+            });
+            return;
+          }
+          if (!svSoat) {
+            res.status(400).json({
+              error: 'Ingresa la fecha de vencimiento del SOAT de tu segundo vehículo.',
+            });
+            return;
+          }
+          if (!svTecno) {
+            res.status(400).json({
+              error: 'Ingresa la fecha de vencimiento de la Tecnomecánica de tu segundo vehículo.',
+            });
+            return;
+          }
           secondVehicle = {
             plate: svPlate,
             vehicleType: svType,
@@ -3218,6 +3393,8 @@ app.post(
             motoModel: svModel,
             motoColor: svColor,
             photos: svPhotos,
+            soatVencimiento: svSoat,
+            tecnomecanicaVencimiento: svTecno,
           };
         }
       }
@@ -3245,7 +3422,48 @@ app.post(
       }
     }
 
+    let driverSoatExpiry: string | null = null;
+    let driverTecnoExpiry: string | null = null;
     if (isDriverRole) {
+      if (!isValidLiveImageDataUrl(photos.plate_photo)) {
+        res.status(400).json({
+          error: 'Debes capturar la Foto de placa en vivo de tu vehículo.',
+        });
+        return;
+      }
+      if (!isValidLiveImageDataUrl(photos.vehicle_photo)) {
+        res.status(400).json({
+          error: 'Debes subir la Foto completa de tu vehículo / moto.',
+        });
+        return;
+      }
+      if (!isValidLiveImageDataUrl(photos.property_card)) {
+        res.status(400).json({
+          error: 'Debes subir la foto de la Tarjeta de Propiedad de tu vehículo.',
+        });
+        return;
+      }
+      driverSoatExpiry = normalizeLicenseExpiryDate(
+        body.soatVencimiento ?? body.soat_vencimiento ?? body.soatExpiry
+      );
+      if (!driverSoatExpiry) {
+        res.status(400).json({
+          error: 'Ingresa la fecha de vencimiento del SOAT de tu vehículo.',
+        });
+        return;
+      }
+      driverTecnoExpiry = normalizeLicenseExpiryDate(
+        body.tecnomecanicaVencimiento ??
+          body.tecnoVencimiento ??
+          body.tecno_vencimiento ??
+          body.tecnomecanicaExpiry
+      );
+      if (!driverTecnoExpiry) {
+        res.status(400).json({
+          error: 'Ingresa la fecha de vencimiento de la Revisión Tecnomecánica de tu vehículo.',
+        });
+        return;
+      }
       if (!isValidLiveImageDataUrl(photos.driver_license)) {
         res.status(400).json({
           error: 'Debes subir la foto en vivo de tu Licencia de Conducción (Pase).',
@@ -3316,6 +3534,8 @@ app.post(
       licenseExpiry: isDriverRole
         ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
         : null,
+      soatVencimiento: isDriverRole ? driverSoatExpiry : null,
+      tecnomecanicaVencimiento: isDriverRole ? driverTecnoExpiry : null,
       secondVehicle,
       forceInitialSubmit: true,
       aceptoTerminos: true,
@@ -3378,7 +3598,10 @@ app.post(
       typeof body.plate === 'string'
         ? body.plate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
         : existing?.active_plate || existingVeh?.plate || '';
-    const vehicleType = parseOptionalVehicleType(body.vehicleType) || existingVeh?.vehicle_type || 'moto';
+    const vehicleType =
+      parseOptionalVehicleType(body.vehicleType ?? body.tipo_vehiculo) ||
+      existingVeh?.vehicle_type ||
+      'moto';
     const motoBrand =
       typeof body.motoBrand === 'string'
         ? body.motoBrand.trim().slice(0, 40)
@@ -3387,9 +3610,10 @@ app.post(
       typeof body.motoModel === 'string'
         ? body.motoModel.trim().slice(0, 50)
         : existingVeh?.moto_model || VEHICLE_TYPE_META[vehicleType].defaultModel;
+    const rawColor = body.motoColor ?? body.color;
     const motoColor =
-      typeof body.motoColor === 'string'
-        ? body.motoColor.trim().slice(0, 30)
+      typeof rawColor === 'string'
+        ? rawColor.trim().slice(0, 30)
         : existingVeh?.moto_color || '';
     const photos = (body.photos && typeof body.photos === 'object' ? body.photos : {}) as Partial<
       Record<KycDocType, unknown>
@@ -3421,10 +3645,15 @@ app.post(
         ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
         : null,
       soatVencimiento: isDriverRole
-        ? normalizeLicenseExpiryDate(body.soatVencimiento ?? body.soatExpiry)
+        ? normalizeLicenseExpiryDate(body.soatVencimiento ?? body.soat_vencimiento ?? body.soatExpiry)
         : null,
       tecnomecanicaVencimiento: isDriverRole
-        ? normalizeLicenseExpiryDate(body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry)
+        ? normalizeLicenseExpiryDate(
+            body.tecnomecanicaVencimiento ??
+              body.tecnoVencimiento ??
+              body.tecno_vencimiento ??
+              body.tecnomecanicaExpiry
+          )
         : null,
       aceptoTerminos: body.aceptoTerminos === true ? true : existing?.acepto_terminos,
       fechaAceptacionTerminos:
@@ -4012,13 +4241,14 @@ app.post(
       return;
     }
 
-    const vehicleType = parseOptionalVehicleType(body.vehicleType) || undefined;
+    const vehicleType = parseOptionalVehicleType(body.vehicleType ?? body.tipo_vehiculo) || undefined;
     const motoBrand =
       typeof body.motoBrand === 'string' ? body.motoBrand.trim().slice(0, 50) : undefined;
     const motoModel =
       typeof body.motoModel === 'string' ? body.motoModel.trim().slice(0, 50) : undefined;
+    const rawColor = body.motoColor ?? body.color;
     const motoColor =
-      typeof body.motoColor === 'string' ? body.motoColor.trim().slice(0, 40) : undefined;
+      typeof rawColor === 'string' ? rawColor.trim().slice(0, 40) : undefined;
 
     const parseOptionalExpiry = (val: unknown, label: string): { valid: boolean; value: string | null | undefined } => {
       if (val === undefined) return { valid: true, value: undefined };
@@ -4036,15 +4266,21 @@ app.post(
       return { valid: true, value: undefined };
     };
 
-    const soatParsed = parseOptionalExpiry(body.soatVencimiento ?? body.soatExpiry, 'SOAT');
+    const soatParsed = parseOptionalExpiry(
+      body.soatVencimiento ?? body.soat_vencimiento ?? body.soatExpiry,
+      'SOAT'
+    );
     if (!soatParsed.valid) return;
     const tecnoParsed = parseOptionalExpiry(
-      body.tecnomecanicaVencimiento ?? body.tecnomecanicaExpiry,
+      body.tecnomecanicaVencimiento ??
+        body.tecnoVencimiento ??
+        body.tecno_vencimiento ??
+        body.tecnomecanicaExpiry,
       'Tecnomecánica'
     );
     if (!tecnoParsed.valid) return;
     const licParsed = parseOptionalExpiry(
-      body.licenciaVencimiento ?? body.licenseExpiry,
+      body.licenciaVencimiento ?? body.licencia_vencimiento ?? body.licenseExpiry,
       'Licencia de Conducción'
     );
     if (!licParsed.valid) return;

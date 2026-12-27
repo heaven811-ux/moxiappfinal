@@ -243,13 +243,16 @@ export interface UsuarioRow {
 export interface VehiculoRow {
   plate: string;
   driver_uid: string;
+  usuario_id?: string;
   driver_name: string;
   driver_photo: string;
   driver_badge_code: string;
   vehicle_type?: VehicleType;
+  tipo_vehiculo?: VehicleType;
   moto_brand: string;
   moto_model: string;
   moto_color: string;
+  color?: string;
   city: string;
   base_fare: number;
   rate_per_minute: number;
@@ -282,6 +285,7 @@ export interface VehiculoRow {
   soat_path: string;
   soat_vencimiento?: string | null;
   tecnomecanica_vencimiento?: string | null;
+  tecno_vencimiento?: string | null;
   tarjeta_propiedad_path: string;
   selfie_con_cedula_path: string;
   plate_photo_path?: string;
@@ -1559,6 +1563,7 @@ const vehiculoLicenseMetaFallbackMap = new Map<string, VehiculoDossierMeta>();
 const vehiculoDossierMetaFallbackMap = vehiculoLicenseMetaFallbackMap;
 let vehiculosLicenseColsSupported = true;
 let vehiculosDossierColsSupported = true;
+let vehiculosAliasColsSupported = true;
 
 export function normalizeLicenseExpiryDate(val: unknown): string | null {
   if (typeof val !== 'string') return null;
@@ -1578,6 +1583,19 @@ function isMissingDossierExtraColError(err: { message?: string; code?: string } 
     msg.includes('foto_vehiculo_path') ||
     msg.includes('soat_vencimiento') ||
     msg.includes('tecnomecanica_vencimiento') ||
+    msg.includes('pgrst204') ||
+    msg.includes('42703')
+  );
+}
+
+function isMissingVehiculoAliasColError(err: { message?: string; code?: string } | null): boolean {
+  if (!err) return false;
+  const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase();
+  return (
+    msg.includes('usuario_id') ||
+    msg.includes('tipo_vehiculo') ||
+    msg.includes('tecno_vencimiento') ||
+    (msg.includes('color') && !msg.includes('moto_color')) ||
     msg.includes('pgrst204') ||
     msg.includes('42703')
   );
@@ -1615,12 +1633,25 @@ async function createLicenseSignedUrl(objectPath: string): Promise<string> {
 async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
   if (!rows.length) return;
   const plates = Array.from(new Set(rows.map((r) => r.plate).filter(Boolean)));
-  if (plates.length > 0 && (vehiculosDossierColsSupported || vehiculosLicenseColsSupported)) {
+  if (plates.length > 0 && (vehiculosDossierColsSupported || vehiculosLicenseColsSupported || vehiculosAliasColsSupported)) {
     try {
       const sb = getSupabaseAdmin();
       let rowsData: unknown[] | null = null;
       let queryError: unknown = null;
-      if (vehiculosDossierColsSupported) {
+      if (vehiculosDossierColsSupported && vehiculosAliasColsSupported) {
+        const res = await sb
+          .from('vehiculos_documentos')
+          .select(
+            'plate, usuario_id, tipo_vehiculo, color, licencia_conduccion_url, licencia_vencimiento, soat_vencimiento, tecnomecanica_vencimiento, tecno_vencimiento, foto_vehiculo_path'
+          )
+          .in('plate', plates);
+        rowsData = res.data as unknown[] | null;
+        queryError = res.error;
+        if (queryError && isMissingVehiculoAliasColError(queryError)) {
+          vehiculosAliasColsSupported = false;
+        }
+      }
+      if ((!rowsData || queryError) && vehiculosDossierColsSupported) {
         const res = await sb
           .from('vehiculos_documentos')
           .select(
@@ -1640,7 +1671,7 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
             queryError = fallbackRes.error;
           }
         }
-      } else {
+      } else if (!rowsData && vehiculosLicenseColsSupported) {
         const res = await sb
           .from('vehiculos_documentos')
           .select('plate, licencia_conduccion_url, licencia_vencimiento')
@@ -1657,19 +1688,27 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
         const metaByPlate = new Map<
           string,
           {
+            usuario_id?: string | null;
+            tipo_vehiculo?: VehicleType | null;
+            color?: string | null;
             licencia_conduccion_url?: string | null;
             licencia_vencimiento?: string | null;
             soat_vencimiento?: string | null;
             tecnomecanica_vencimiento?: string | null;
+            tecno_vencimiento?: string | null;
             foto_vehiculo_path?: string | null;
           }
         >();
         for (const item of data as Array<{
           plate?: string;
+          usuario_id?: string | null;
+          tipo_vehiculo?: VehicleType | null;
+          color?: string | null;
           licencia_conduccion_url?: string | null;
           licencia_vencimiento?: string | null;
           soat_vencimiento?: string | null;
           tecnomecanica_vencimiento?: string | null;
+          tecno_vencimiento?: string | null;
           foto_vehiculo_path?: string | null;
         }>) {
           if (item.plate) metaByPlate.set(item.plate, item);
@@ -1677,6 +1716,17 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
         for (const row of rows) {
           const dbMeta = metaByPlate.get(row.plate);
           if (dbMeta) {
+            if (dbMeta.usuario_id && !row.usuario_id) {
+              row.usuario_id = dbMeta.usuario_id;
+            }
+            if (dbMeta.tipo_vehiculo && !row.vehicle_type) {
+              row.vehicle_type = dbMeta.tipo_vehiculo;
+              row.tipo_vehiculo = dbMeta.tipo_vehiculo;
+            }
+            if (dbMeta.color && !row.moto_color) {
+              row.moto_color = dbMeta.color;
+              row.color = dbMeta.color;
+            }
             if (dbMeta.licencia_conduccion_url) {
               row.licencia_conduccion_url = dbMeta.licencia_conduccion_url;
             }
@@ -1686,10 +1736,11 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
             if (dbMeta.soat_vencimiento) {
               row.soat_vencimiento = normalizeLicenseExpiryDate(dbMeta.soat_vencimiento);
             }
-            if (dbMeta.tecnomecanica_vencimiento) {
-              row.tecnomecanica_vencimiento = normalizeLicenseExpiryDate(
-                dbMeta.tecnomecanica_vencimiento
-              );
+            const dbTecno = dbMeta.tecno_vencimiento || dbMeta.tecnomecanica_vencimiento;
+            if (dbTecno) {
+              const normTec = normalizeLicenseExpiryDate(dbTecno);
+              row.tecnomecanica_vencimiento = normTec;
+              row.tecno_vencimiento = normTec;
             }
             if (dbMeta.foto_vehiculo_path) {
               row.foto_vehiculo_path = dbMeta.foto_vehiculo_path;
@@ -1703,6 +1754,10 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
   }
   for (const row of rows) {
     const fb = vehiculoDossierMetaFallbackMap.get(row.plate);
+    if (!row.usuario_id) row.usuario_id = row.driver_uid;
+    if (!row.moto_color && row.color) row.moto_color = row.color;
+    if (!row.color && row.moto_color) row.color = row.moto_color;
+    if (!row.vehicle_type && row.tipo_vehiculo) row.vehicle_type = row.tipo_vehiculo;
     if (!row.licencia_conduccion_url && fb?.licenciaConduccionUrl) {
       row.licencia_conduccion_url = fb.licenciaConduccionUrl;
     }
@@ -1712,8 +1767,13 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
     if (!row.soat_vencimiento && fb?.soatVencimiento) {
       row.soat_vencimiento = fb.soatVencimiento;
     }
-    if (!row.tecnomecanica_vencimiento && fb?.tecnomecanicaVencimiento) {
+    const existingTec = row.tecno_vencimiento || row.tecnomecanica_vencimiento;
+    if (!existingTec && fb?.tecnomecanicaVencimiento) {
       row.tecnomecanica_vencimiento = fb.tecnomecanicaVencimiento;
+      row.tecno_vencimiento = fb.tecnomecanicaVencimiento;
+    } else if (existingTec) {
+      row.tecnomecanica_vencimiento = existingTec;
+      row.tecno_vencimiento = existingTec;
     }
     if (!row.foto_vehiculo_path && fb?.fotoVehiculoPath) {
       row.foto_vehiculo_path = fb.fotoVehiculoPath;
@@ -1798,11 +1858,12 @@ function enrichVehiculoRow(
     distanceMeters = Math.round(haversineMeters(nearLat, nearLng, currentLat, currentLng));
   }
 
+  const resolvedColor = row.moto_color || row.color || '';
   const resolvedVehicleType = resolveVehicleType({
-    vehicleType: row.vehicle_type || vehiculoTypeFallbackMap.get(row.plate),
+    vehicleType: row.vehicle_type || row.tipo_vehiculo || vehiculoTypeFallbackMap.get(row.plate),
     motoBrand: row.moto_brand,
     motoModel: row.moto_model,
-    motoColor: row.moto_color,
+    motoColor: resolvedColor,
     plate: row.plate,
   });
   const vehicleScheme = getTariffForVehicle(
@@ -1811,9 +1872,17 @@ function enrichVehiculoRow(
   );
 
   const dossierFallback = vehiculoDossierMetaFallbackMap.get(row.plate);
+  const resolvedTecno =
+    normalizeLicenseExpiryDate(row.tecno_vencimiento || row.tecnomecanica_vencimiento) ||
+    dossierFallback?.tecnomecanicaVencimiento ||
+    null;
   return {
     ...row,
+    usuario_id: row.usuario_id || row.driver_uid,
+    moto_color: resolvedColor,
+    color: resolvedColor,
     vehicle_type: resolvedVehicleType,
+    tipo_vehiculo: resolvedVehicleType,
     base_fare: vehicleScheme.baseFare,
     rate_per_minute: vehicleScheme.ratePerMinute,
     rate_per_km: vehicleScheme.ratePerKm,
@@ -1841,10 +1910,8 @@ function enrichVehiculoRow(
       normalizeLicenseExpiryDate(row.soat_vencimiento) ||
       dossierFallback?.soatVencimiento ||
       null,
-    tecnomecanica_vencimiento:
-      normalizeLicenseExpiryDate(row.tecnomecanica_vencimiento) ||
-      dossierFallback?.tecnomecanicaVencimiento ||
-      null,
+    tecnomecanica_vencimiento: resolvedTecno,
+    tecno_vencimiento: resolvedTecno,
     foto_vehiculo_path: row.foto_vehiculo_path || dossierFallback?.fotoVehiculoPath || '',
   };
 }
@@ -2276,10 +2343,17 @@ export async function registerOrUpdateDriverVehicle(params: {
   let includePlatePhotoCol = Boolean(platePhotoPath);
   let includeDossierCols = vehiculosDossierColsSupported;
   let includeLicenseCols = vehiculosLicenseColsSupported && Boolean(resolvedLicVenc);
+  let includeAliasCols = vehiculosAliasColsSupported;
   const attemptUpsert = async () => {
     const payload: Record<string, unknown> = { ...basePayload };
     if (includeVehicleTypeCol) {
       payload.vehicle_type = resolvedType;
+    }
+    if (includeAliasCols) {
+      payload.usuario_id = params.uid;
+      payload.tipo_vehiculo = resolvedType;
+      payload.color = basePayload.moto_color;
+      if (resolvedTecnoVenc) payload.tecno_vencimiento = resolvedTecnoVenc;
     }
     if (includePlatePhotoCol && platePhotoPath) {
       payload.plate_photo_path = platePhotoPath;
@@ -2300,8 +2374,13 @@ export async function registerOrUpdateDriverVehicle(params: {
   };
 
   let vehRes = await attemptUpsert();
-  for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
+  for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
     let handled = false;
+    if (isMissingVehiculoAliasColError(vehRes.error) && includeAliasCols) {
+      includeAliasCols = false;
+      vehiculosAliasColsSupported = false;
+      handled = true;
+    }
     if (isMissingDossierExtraColError(vehRes.error) && includeDossierCols) {
       includeDossierCols = false;
       vehiculosDossierColsSupported = false;
@@ -3061,7 +3140,8 @@ export async function saveRegistrationOrSync(params: {
 
   const isDriverRole = params.role === 'driver' || params.role === 'both';
 
-  // Ensure plate isn't already owned by a different driver
+  // Ensure plate isn't already owned by a different driver, and avoid inheriting vehicle-specific docs from a different plate
+  let plateMatchedVeh: VehiculoRow | null = null;
   if (isDriverRole && params.plate) {
     const plateOwner = await getVehiculoByPlate(params.plate);
     if (plateOwner && plateOwner.driver_uid !== params.uid) {
@@ -3069,42 +3149,52 @@ export async function saveRegistrationOrSync(params: {
       (err as Error & { statusCode?: number }).statusCode = 409;
       throw err;
     }
+    plateMatchedVeh = plateOwner;
   }
+  const samePlateVeh =
+    plateMatchedVeh ||
+    (existingVeh && (!params.plate || existingVeh.plate.toUpperCase() === params.plate.toUpperCase())
+      ? existingVeh
+      : null);
 
-  const vehTypeParam = params.vehicleType || existingVeh?.vehicle_type || 'moto';
+  const vehTypeParam = params.vehicleType || samePlateVeh?.vehicle_type || existingVeh?.vehicle_type || 'moto';
   const uploadedPaths = await uploadKycPhotosToBucket(params.uid, params.photos, vehTypeParam);
 
   const finalFotoPerfilPath = uploadedPaths.profile_live || existingUser?.foto_perfil_path || '';
   const finalCedulaFrentePath =
     uploadedPaths.cedula_front ||
+    samePlateVeh?.cedula_frente_path ||
     existingVeh?.cedula_frente_path ||
     existingUser?.cedula_frente_path ||
     '';
   const finalSelfieWithIdPath =
     uploadedPaths.selfie_with_id ||
+    samePlateVeh?.selfie_con_cedula_path ||
     existingVeh?.selfie_con_cedula_path ||
     existingUser?.selfie_con_cedula_path ||
     '';
   const finalPlatePhotoPath =
     uploadedPaths.plate_photo ||
-    existingVeh?.plate_photo_path ||
-    existingUser?.plate_photo_path ||
-    '';
+    samePlateVeh?.plate_photo_path ||
+    (!params.plate ? existingUser?.plate_photo_path || '' : '');
   const finalFotoVehiculoPath =
-    uploadedPaths.vehicle_photo || existingVeh?.foto_vehiculo_path || '';
+    uploadedPaths.vehicle_photo || samePlateVeh?.foto_vehiculo_path || '';
 
   userExtraPathFallbackMap.set(params.uid, {
     cedulaFrentePath: finalCedulaFrentePath,
     selfieWithIdPath: finalSelfieWithIdPath,
-    platePhotoPath: finalPlatePhotoPath,
+    platePhotoPath: finalPlatePhotoPath || existingUser?.plate_photo_path || '',
   });
 
   const finalVehPaths = {
     cedula_frente_path: finalCedulaFrentePath,
-    cedula_reverso_path: uploadedPaths.cedula_back || existingVeh?.cedula_reverso_path || '',
-    licencia_path: uploadedPaths.driver_license || existingVeh?.licencia_path || '',
-    soat_path: uploadedPaths.soat || existingVeh?.soat_path || '',
-    tarjeta_propiedad_path: uploadedPaths.property_card || existingVeh?.tarjeta_propiedad_path || '',
+    cedula_reverso_path:
+      uploadedPaths.cedula_back || samePlateVeh?.cedula_reverso_path || existingVeh?.cedula_reverso_path || '',
+    licencia_path:
+      uploadedPaths.driver_license || samePlateVeh?.licencia_path || existingVeh?.licencia_path || '',
+    soat_path: uploadedPaths.soat || samePlateVeh?.soat_path || '',
+    tarjeta_propiedad_path:
+      uploadedPaths.property_card || samePlateVeh?.tarjeta_propiedad_path || '',
     selfie_con_cedula_path: finalSelfieWithIdPath,
     plate_photo_path: finalPlatePhotoPath,
     foto_vehiculo_path: finalFotoVehiculoPath,
@@ -3443,10 +3533,17 @@ export async function saveRegistrationOrSync(params: {
     let includeVehTypeCol = true;
     let includeVehLicenseCols = vehiculosLicenseColsSupported;
     let includeVehDossierCols = vehiculosDossierColsSupported;
+    let includeVehAliasCols = vehiculosAliasColsSupported;
     const attemptVehUpsert = async () => {
       const payload: Record<string, unknown> = { ...baseVehPayload };
       if (includeVehTypeCol) {
         payload.vehicle_type = resolvedPrimaryVehicleType;
+      }
+      if (includeVehAliasCols) {
+        payload.usuario_id = params.uid;
+        payload.tipo_vehiculo = resolvedPrimaryVehicleType;
+        payload.color = baseVehPayload.moto_color;
+        if (resolvedTecnoExpiry) payload.tecno_vencimiento = resolvedTecnoExpiry;
       }
       if (includeVehDocCols) {
         payload.documentos_subidos = submittedDocs;
@@ -3468,8 +3565,13 @@ export async function saveRegistrationOrSync(params: {
     };
 
     let vehRes = await attemptVehUpsert();
-    for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
+    for (let retry = 0; retry < 7 && vehRes.error; retry += 1) {
       let handled = false;
+      if (isMissingVehiculoAliasColError(vehRes.error) && includeVehAliasCols) {
+        includeVehAliasCols = false;
+        vehiculosAliasColsSupported = false;
+        handled = true;
+      }
       if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
         includeVehDossierCols = false;
         vehiculosDossierColsSupported = false;
@@ -3799,8 +3901,16 @@ export async function replaceUserKycDocument(params: {
     let includeVehDossierCols =
       vehiculosDossierColsSupported &&
       (isVehiclePhotoDoc || params.soatVencimiento !== undefined || params.tecnomecanicaVencimiento !== undefined);
+    let includeVehAliasCols = vehiculosAliasColsSupported;
     const attemptVehUpdate = async () => {
       const payload: Record<string, unknown> = { ...baseVehUpdate };
+      if (includeVehAliasCols) {
+        payload.usuario_id = params.uid;
+        payload.tipo_vehiculo = vehType;
+        if (params.tecnomecanicaVencimiento !== undefined && nextTecnoExpiry) {
+          payload.tecno_vencimiento = nextTecnoExpiry;
+        }
+      }
       if (includeVehDocCols) {
         payload.documentos_subidos = submittedDocs;
         payload.documentos_pendientes = missingDocs;
@@ -3834,8 +3944,13 @@ export async function replaceUserKycDocument(params: {
     };
 
     let vehRes = await attemptVehUpdate();
-    for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
+    for (let retry = 0; retry < 7 && vehRes.error; retry += 1) {
       let handled = false;
+      if (isMissingVehiculoAliasColError(vehRes.error) && includeVehAliasCols) {
+        includeVehAliasCols = false;
+        vehiculosAliasColsSupported = false;
+        handled = true;
+      }
       if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
         includeVehDossierCols = false;
         vehiculosDossierColsSupported = false;
@@ -5057,10 +5172,17 @@ export async function adminUpdateUserAndPhotos(params: {
       let includeVehDossierCols = vehiculosDossierColsSupported;
       let includeVehLicCols = vehiculosLicenseColsSupported && params.licenciaVencimiento !== undefined;
       let includeVehTypeCol = params.vehicleType !== undefined;
+      let includeVehAliasCols = vehiculosAliasColsSupported;
       const attemptVehUpdate = async () => {
         const payload: Record<string, unknown> = { ...baseVehUpdate };
         if (includeVehTypeCol) {
           payload.vehicle_type = vehType;
+        }
+        if (includeVehAliasCols) {
+          payload.usuario_id = params.targetUid;
+          payload.tipo_vehiculo = vehType;
+          payload.color = nextMotoColor;
+          payload.tecno_vencimiento = resolvedTecnoVenc;
         }
         if (includeVehDocCols) {
           payload.documentos_subidos = submittedDocs;
@@ -5087,8 +5209,13 @@ export async function adminUpdateUserAndPhotos(params: {
       };
 
       let vehRes = await attemptVehUpdate();
-      for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
+      for (let retry = 0; retry < 7 && vehRes.error; retry += 1) {
         let handled = false;
+        if (isMissingVehiculoAliasColError(vehRes.error) && includeVehAliasCols) {
+          includeVehAliasCols = false;
+          vehiculosAliasColsSupported = false;
+          handled = true;
+        }
         if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
           includeVehDossierCols = false;
           vehiculosDossierColsSupported = false;
@@ -5159,9 +5286,16 @@ export async function adminUpdateUserAndPhotos(params: {
       let includeVehPlatePhotoCol = true;
       let includeVehDossierCols = vehiculosDossierColsSupported;
       let includeVehTypeCol = true;
+      let includeVehAliasCols = vehiculosAliasColsSupported;
       const attemptVehInsert = async () => {
         const payload: Record<string, unknown> = { ...baseVehInsert };
         if (includeVehTypeCol) payload.vehicle_type = vehType;
+        if (includeVehAliasCols) {
+          payload.usuario_id = params.targetUid;
+          payload.tipo_vehiculo = vehType;
+          payload.color = nextMotoColor;
+          if (resolvedTecnoVenc) payload.tecno_vencimiento = resolvedTecnoVenc;
+        }
         if (includeVehDocCols) {
           payload.documentos_subidos = submittedDocs;
           payload.documentos_pendientes = missingDocs;
@@ -5177,8 +5311,13 @@ export async function adminUpdateUserAndPhotos(params: {
         return sb.from('vehiculos_documentos').upsert(payload, { onConflict: 'plate' }).select(VEHICULOS_CORE_COLS).single();
       };
       let vehRes = await attemptVehInsert();
-      for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
+      for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
         let handled = false;
+        if (isMissingVehiculoAliasColError(vehRes.error) && includeVehAliasCols) {
+          includeVehAliasCols = false;
+          vehiculosAliasColsSupported = false;
+          handled = true;
+        }
         if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
           includeVehDossierCols = false;
           vehiculosDossierColsSupported = false;
@@ -5466,10 +5605,17 @@ export async function adminUpdateVehicleDossier(params: {
   let includeVehPlatePhotoCol = true;
   let includeVehDossierCols = vehiculosDossierColsSupported;
   let includeVehLicenseCols = vehiculosLicenseColsSupported;
+  let includeVehAliasCols = vehiculosAliasColsSupported;
 
   const attemptVehUpdate = async () => {
     const payload: Record<string, unknown> = { ...baseVehUpdate };
     if (includeVehTypeCol) payload.vehicle_type = vehType;
+    if (includeVehAliasCols) {
+      payload.usuario_id = params.targetUid;
+      payload.tipo_vehiculo = vehType;
+      payload.color = nextMotoColor;
+      payload.tecno_vencimiento = resolvedTecnoVenc;
+    }
     if (includeVehPlatePhotoCol) payload.plate_photo_path = finalPlatePhotoPath;
     if (includeVehDossierCols) {
       payload.foto_vehiculo_path = finalFotoVehiculoPath;
@@ -5492,8 +5638,13 @@ export async function adminUpdateVehicleDossier(params: {
   };
 
   let vehRes = await attemptVehUpdate();
-  for (let retry = 0; retry < 5 && vehRes.error; retry += 1) {
+  for (let retry = 0; retry < 6 && vehRes.error; retry += 1) {
     let handled = false;
+    if (isMissingVehiculoAliasColError(vehRes.error) && includeVehAliasCols) {
+      includeVehAliasCols = false;
+      vehiculosAliasColsSupported = false;
+      handled = true;
+    }
     if (isMissingDossierExtraColError(vehRes.error) && includeVehDossierCols) {
       includeVehDossierCols = false;
       vehiculosDossierColsSupported = false;
