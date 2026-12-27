@@ -910,7 +910,6 @@ export function CityMapBackdrop({
       {(() => {
         const cardinalDirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
         const cardinalLabel = cardinalDirs[Math.round(((computedHeadingDeg % 360) + 360) % 360 / 45) % 8];
-        const coordSource = liveVehicleCoords ?? baseCenter;
         const hasBottomBar =
           (interactiveRouteMode && !activeRide) ||
           (mode === 'driver' && !activeRide && Boolean(selectedDemandZone));
@@ -918,14 +917,15 @@ export function CityMapBackdrop({
           <div
             className={`absolute ${
               hasBottomBar ? 'bottom-16' : 'bottom-4'
-            } left-3 z-[900] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-2xl px-2.5 py-2 shadow-lg border border-[#FEF08A] text-xs font-mono flex items-center gap-2.5 pointer-events-auto`}
+            } left-3 z-[900] pointer-events-auto`}
           >
-            {/* Cardinal Rose N / S / E / O */}
+            {/* Compact Floating Compass Circle (N / S / E / O + live rotating arrow) */}
             <div
-              className="relative w-11 h-11 rounded-full bg-[#111827] border-2 border-[#FACC15] text-white shrink-0 flex items-center justify-center shadow-inner"
+              className="relative w-12 h-12 rounded-full bg-[#111827] border-2 border-[#FACC15] text-white flex items-center justify-center shadow-lg"
               aria-label={`Brújula rumbo ${cardinalLabel} ${computedHeadingDeg} grados`}
+              title={`Rumbo ${cardinalLabel} (${computedHeadingDeg}°)`}
             >
-              <span className="absolute top-0.5 left-1/2 -translate-x-1/2 text-[8px] font-black text-[#FACC15] leading-none">
+              <span className="absolute top-0.5 left-1/2 -translate-x-1/2 text-[9px] font-black text-[#FACC15] leading-none">
                 N
               </span>
               <span className="absolute bottom-0.5 left-1/2 -translate-x-1/2 text-[8px] font-bold text-slate-300 leading-none">
@@ -941,24 +941,7 @@ export function CityMapBackdrop({
                 className="w-4 h-4 flex items-center justify-center transition-transform duration-300"
                 style={{ transform: `rotate(${computedHeadingDeg}deg)` }}
               >
-                <div className="w-0 h-0 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-b-[11px] border-b-red-500 -translate-y-0.5" />
-              </div>
-            </div>
-
-            <div className="leading-tight">
-              <div className="font-extrabold text-[#111827] dark:text-white flex items-center gap-1.5 text-[11px]">
-                <span>
-                  Rumbo: {cardinalLabel} ({computedHeadingDeg}°)
-                </span>
-                <span className={gpsActive ? 'text-emerald-600 font-bold' : 'text-amber-600 font-bold'}>
-                  {gpsActive ? '● GPS' : '● Est.'}
-                </span>
-              </div>
-              <div className="text-[10px] text-slate-600 dark:text-slate-300 font-medium mt-0.5">
-                Lat: {coordSource.lat.toFixed(5)} · Lng: {coordSource.lng.toFixed(5)}
-              </div>
-              <div className="text-[9px] text-slate-400 font-semibold tracking-wider">
-                N · S · E · O
+                <div className="w-0 h-0 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-b-[12px] border-b-red-500 -translate-y-0.5" />
               </div>
             </div>
           </div>

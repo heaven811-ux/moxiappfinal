@@ -1206,6 +1206,10 @@ export interface ReliabilitySemaphore {
   bgColor: string;
   textColor: string;
   emoji: string;
+  avatarRingClass: string;
+  dotClass: string;
+  glowClass: string;
+  pillClass: string;
 }
 
 export function isLowRatingBlocked(input?: {
@@ -1231,39 +1235,55 @@ export function getReliabilitySemaphore(ratingAvg?: number | null): ReliabilityS
   if (avg <= 1.4) {
     return {
       level: 'suspendido',
-      label: 'Suspendido (1⭐)',
-      borderColor: 'border-red-600',
-      bgColor: 'bg-red-100',
-      textColor: 'text-red-900',
+      label: 'SUSPENDIDO (1⭐)',
+      borderColor: 'border-red-300',
+      bgColor: 'bg-red-700',
+      textColor: 'text-white',
       emoji: '🚨',
+      avatarRingClass: 'border-[3px] border-red-600 ring-4 ring-red-500/70 shadow-lg shadow-red-600/35',
+      dotClass: 'bg-red-200 ring-2 ring-white animate-pulse',
+      glowClass: 'shadow-md shadow-red-700/45 ring-2 ring-red-400/80',
+      pillClass: 'bg-red-950/60 text-white border border-red-200/70',
     };
   }
   if (avg >= 4.5) {
     return {
       level: 'verde',
-      label: 'Confiable',
-      borderColor: 'border-emerald-500',
-      bgColor: 'bg-emerald-50',
-      textColor: 'text-emerald-800',
+      label: 'CONFIABLE',
+      borderColor: 'border-emerald-300',
+      bgColor: 'bg-emerald-600',
+      textColor: 'text-white',
       emoji: '🟢',
+      avatarRingClass: 'border-[3px] border-emerald-500 ring-4 ring-emerald-400/65 shadow-lg shadow-emerald-500/30',
+      dotClass: 'bg-emerald-300 ring-2 ring-white shadow-xs',
+      glowClass: 'shadow-md shadow-emerald-600/40 ring-2 ring-emerald-400/75',
+      pillClass: 'bg-emerald-900/50 text-emerald-50 border border-emerald-200/70',
     };
   }
   if (avg >= 3.5) {
     return {
       level: 'amarillo',
-      label: 'Precaución',
-      borderColor: 'border-amber-400',
-      bgColor: 'bg-amber-50',
-      textColor: 'text-amber-900',
+      label: 'PRECAUCIÓN',
+      borderColor: 'border-amber-200',
+      bgColor: 'bg-amber-400',
+      textColor: 'text-[#111827]',
       emoji: '🟡',
+      avatarRingClass: 'border-[3px] border-amber-400 ring-4 ring-amber-300/75 shadow-lg shadow-amber-400/35',
+      dotClass: 'bg-amber-100 ring-2 ring-[#111827] shadow-xs',
+      glowClass: 'shadow-md shadow-amber-500/40 ring-2 ring-amber-300/80',
+      pillClass: 'bg-[#111827] text-amber-300 border border-[#111827]',
     };
   }
   return {
     level: 'rojo',
-    label: 'Riesgo',
-    borderColor: 'border-rose-500',
-    bgColor: 'bg-rose-50',
-    textColor: 'text-rose-900',
+    label: 'RIESGO',
+    borderColor: 'border-red-300',
+    bgColor: 'bg-red-600',
+    textColor: 'text-white',
     emoji: '🔴',
+    avatarRingClass: 'border-[3px] border-red-500 ring-4 ring-red-400/70 shadow-lg shadow-red-600/35',
+    dotClass: 'bg-red-200 ring-2 ring-white shadow-xs',
+    glowClass: 'shadow-md shadow-red-600/45 ring-2 ring-red-400/80',
+    pillClass: 'bg-red-950/55 text-white border border-red-200/70',
   };
 }

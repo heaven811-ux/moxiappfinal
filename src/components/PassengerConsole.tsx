@@ -32,6 +32,7 @@ import {
   DEFAULT_OFFICIAL_TARIFF,
   formatCop,
   getBogotaSurchargeStatus,
+  getReliabilitySemaphore,
   getTariffForVehicle,
   isLowRatingBlocked,
   isPassengerAllowed,
@@ -1405,7 +1406,9 @@ export function PassengerConsole({
                             onError={(e) => {
                               (e.currentTarget as HTMLImageElement).src = FALLBACK_DRIVER_IMG;
                             }}
-                            className="w-12 h-12 rounded-xl object-cover border border-[#FEF08A] shrink-0"
+                            className={`w-12 h-12 rounded-xl object-cover shrink-0 ${
+                              getReliabilitySemaphore(streetPreviewDriver.ratingAvg).avatarRingClass
+                            }`}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
@@ -2011,7 +2014,9 @@ export function PassengerConsole({
                             onError={(e) => {
                               (e.currentTarget as HTMLImageElement).src = FALLBACK_DRIVER_IMG;
                             }}
-                            className="w-11 h-11 rounded-xl object-cover border border-[#FACC15] shrink-0"
+                            className={`w-12 h-12 rounded-xl object-cover shrink-0 ${
+                              getReliabilitySemaphore(targetMapDriver.ratingAvg).avatarRingClass
+                            }`}
                           />
                         </button>
                       ) : (
@@ -2077,7 +2082,9 @@ export function PassengerConsole({
                                   onError={(e) => {
                                     (e.currentTarget as HTMLImageElement).src = FALLBACK_DRIVER_IMG;
                                   }}
-                                  className="w-10 h-10 rounded-xl object-cover border border-[#FEF08A] shrink-0"
+                                  className={`w-11 h-11 rounded-xl object-cover shrink-0 ${
+                                    getReliabilitySemaphore(item.ratingAvg).avatarRingClass
+                                  }`}
                                 />
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 flex-wrap">

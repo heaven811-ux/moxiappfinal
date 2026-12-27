@@ -37,6 +37,7 @@ import {
   formatProvisionalDateEs,
   hasActiveProvisionalPermission,
   isLowRatingBlocked,
+  getReliabilitySemaphore,
   isProvisionalPermissionExpired,
   KYC_DOC_LABELS,
   type KycDocType,
@@ -976,7 +977,11 @@ export function DriverConsole({
                     className="w-full text-left flex items-center gap-3.5 p-3 rounded-2xl bg-[#FFFBEB] border border-[#FEF08A] hover:bg-[#FEFCE8] transition-colors cursor-pointer group"
                     aria-label="Ver calificación en estrellas y reseñas anónimas del pasajero"
                   >
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#111827] text-[#FACC15] border-2 border-[#FACC15] flex items-center justify-center shrink-0">
+                    <div
+                      className={`w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#111827] text-[#FACC15] flex items-center justify-center shrink-0 ${
+                        getReliabilitySemaphore(activeRide.passengerRatingAvg).avatarRingClass
+                      }`}
+                    >
                       <User className="w-7 h-7" />
                     </div>
                     <div className="min-w-0 flex-1 space-y-1">
@@ -1165,7 +1170,10 @@ export function DriverConsole({
                       onError={(e) => {
                         (e.currentTarget as HTMLImageElement).src = FALLBACK_DRIVER_IMG;
                       }}
-                      className="w-12 h-12 rounded-2xl object-cover bg-slate-100 border border-slate-200 shrink-0"
+                      className={`w-14 h-14 rounded-2xl object-cover bg-slate-100 shrink-0 ${
+                        getReliabilitySemaphore(driverPlate?.ratingAvg ?? userProfile.ratingAvg)
+                          .avatarRingClass
+                      }`}
                     />
                     <div className="min-w-0">
                       <ReliabilityNameTag

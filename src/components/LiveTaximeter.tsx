@@ -30,6 +30,7 @@ import {
   formatDuration,
   getBogotaSurchargeStatus,
   getMeetupSignalPreset,
+  getReliabilitySemaphore,
   getTariffForVehicle,
   PASSENGER_RATING_TAGS,
   resolveVehicleType,
@@ -1102,7 +1103,9 @@ export function LiveTaximeter({
                   <button
                     type="button"
                     onClick={() => setZoomDriverPhoto(true)}
-                    className="relative group self-start shrink-0 rounded-2xl overflow-hidden border border-slate-200 bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111827] cursor-pointer"
+                    className={`relative group self-start shrink-0 rounded-2xl overflow-hidden bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111827] cursor-pointer ${
+                      getReliabilitySemaphore(ride.driverRatingAvg).avatarRingClass
+                    }`}
                     aria-label="Ampliar foto verificada del conductor"
                   >
                     <img
@@ -1232,7 +1235,11 @@ export function LiveTaximeter({
                     className="w-full text-left flex items-start gap-4 p-3.5 rounded-2xl border-2 border-[#FEF08A] bg-[#FFFBEB] hover:bg-[#FEFCE8] transition-colors cursor-pointer group"
                     aria-label="Ver calificación en estrellas y reseñas anónimas del pasajero"
                   >
-                    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#111827] text-[#FACC15] border-2 border-[#FACC15] flex items-center justify-center shrink-0">
+                    <div
+                      className={`w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#111827] text-[#FACC15] flex items-center justify-center shrink-0 ${
+                        getReliabilitySemaphore(ride.passengerRatingAvg).avatarRingClass
+                      }`}
+                    >
                       <User className="w-8 h-8" />
                     </div>
 
@@ -1407,7 +1414,9 @@ export function LiveTaximeter({
                       onError={(e) => {
                         (e.currentTarget as HTMLImageElement).src = FALLBACK_DRIVER_IMG;
                       }}
-                      className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover bg-slate-100 shrink-0 border-2 border-[#FEF08A]"
+                      className={`w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover bg-slate-100 shrink-0 ${
+                        getReliabilitySemaphore(ride.passengerRatingAvg).avatarRingClass
+                      }`}
                     />
 
                     <div className="min-w-0 flex-1 space-y-1.5">
@@ -2393,16 +2402,20 @@ export function CompletedReceipt({
                     onError={(e) => {
                       (e.currentTarget as HTMLImageElement).src = FALLBACK_DRIVER_IMG;
                     }}
-                    className="w-12 h-12 rounded-xl object-cover border border-[#FACC15] shrink-0"
+                    className={`w-12 h-12 rounded-xl object-cover shrink-0 ${
+                      getReliabilitySemaphore(counterpartRating).avatarRingClass
+                    }`}
                   />
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-1 space-y-1">
                     <div className="text-[11px] text-slate-300">
                       {isPassenger ? 'Califica a tu conductor' : 'Califica a tu pasajero'}
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-display text-sm sm:text-base font-bold text-white truncate">
-                        {counterpartName}
-                      </span>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <ReliabilityNameTag
+                        name={counterpartName}
+                        ratingAvg={counterpartRating}
+                        compact
+                      />
                       <ShieldCheck className="w-4 h-4 text-[#FACC15] shrink-0" />
                     </div>
                   </div>
