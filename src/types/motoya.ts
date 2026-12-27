@@ -1257,13 +1257,13 @@ export function getReliabilitySemaphore(ratingAvg?: number | null): ReliabilityS
       avatarRingClass: 'border-[3px] border-emerald-500 ring-4 ring-emerald-400/65 shadow-lg shadow-emerald-500/30',
       dotClass: 'bg-emerald-300 ring-2 ring-white shadow-xs',
       glowClass: 'shadow-md shadow-emerald-600/40 ring-2 ring-emerald-400/75',
-      pillClass: 'bg-emerald-900/50 text-emerald-50 border border-emerald-200/70',
+      pillClass: 'bg-emerald-950/60 text-white border border-emerald-200/80',
     };
   }
   if (avg >= 3.5) {
     return {
       level: 'amarillo',
-      label: 'PRECAUCIÓN',
+      label: 'MODERADO',
       borderColor: 'border-amber-200',
       bgColor: 'bg-amber-400',
       textColor: 'text-[#111827]',
@@ -1276,7 +1276,7 @@ export function getReliabilitySemaphore(ratingAvg?: number | null): ReliabilityS
   }
   return {
     level: 'rojo',
-    label: 'RIESGO',
+    label: 'PRECAUCIÓN',
     borderColor: 'border-red-300',
     bgColor: 'bg-red-600',
     textColor: 'text-white',
@@ -1284,6 +1284,6 @@ export function getReliabilitySemaphore(ratingAvg?: number | null): ReliabilityS
     avatarRingClass: 'border-[3px] border-red-500 ring-4 ring-red-400/70 shadow-lg shadow-red-600/35',
     dotClass: 'bg-red-200 ring-2 ring-white shadow-xs',
     glowClass: 'shadow-md shadow-red-600/45 ring-2 ring-red-400/80',
-    pillClass: 'bg-red-950/55 text-white border border-red-200/70',
+    pillClass: 'bg-red-950/60 text-white border border-red-200/80',
   };
 }
