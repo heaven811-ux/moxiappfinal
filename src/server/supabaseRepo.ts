@@ -5976,36 +5976,17 @@ export async function updateAdminApplicationStatus(params: {
   );
 
   const nowIso = new Date().toISOString();
-  const graceEval = evaluateGracePeriodEligibility(missingDocs);
-  let parsedProvisional =
+  const parsedProvisional =
     params.status === 'PENDIENTE_VERIFICACION'
       ? parseProvisionalDeadlineIso(params.permisoProvisionalHasta)
       : null;
-
-  if (params.status === 'PENDIENTE_VERIFICACION' && parsedProvisional) {
-    if (graceEval.hasCriticalCedulaMissing) {
-      parsedProvisional = null;
-    } else if (graceEval.hasExcessivePendingDocs) {
-      parsedProvisional = null;
-    } else {
-      const maxAllowedMs = Date.now() + 48 * 3600 * 1000 + 12 * 3600 * 1000;
-      const requestedMs = Date.parse(parsedProvisional);
-      if (requestedMs > maxAllowedMs) {
-        parsedProvisional = new Date(Date.now() + 48 * 3600 * 1000).toISOString();
-      }
-    }
-  }
 
   let finalReason = '';
   if (params.status === 'RECHAZADO') {
     finalReason =
       params.reason || 'Documentos o validación de identidad rechazados por el administrador.';
   } else if (params.status === 'PENDIENTE_VERIFICACION') {
-    if (graceEval.hasCriticalCedulaMissing) {
-      finalReason = params.reason ? `${BLOCK_ALERT_CEDULA}. Nota: ${params.reason}` : BLOCK_ALERT_CEDULA;
-    } else if (graceEval.hasExcessivePendingDocs) {
-      finalReason = params.reason ? `${BLOCK_ALERT_MULTIPLE_DOCS}. Nota: ${params.reason}` : BLOCK_ALERT_MULTIPLE_DOCS;
-    } else if (parsedProvisional) {
+    if (parsedProvisional) {
       const formattedDeadline = formatProvisionalDateEs(parsedProvisional);
       finalReason =
         params.reason ||
@@ -6231,6 +6212,11 @@ export async function updateAdminSplitUserStatus(params: {
       nextReason =
         cleanReason ||
         'Permiso de Conductor bloqueado por el Administrador (tu perfil de Pasajero sigue independiente).';
+    } else if (nextProvisional) {
+      const formattedDeadline = formatProvisionalDateEs(nextProvisional);
+      nextReason =
+        cleanReason ||
+        `Permiso provisional para trabajar hasta ${formattedDeadline} (tu perfil de Pasajero sigue activo).`;
     } else {
       nextReason =
         cleanReason ||
@@ -6258,6 +6244,7 @@ export async function updateAdminSplitUserStatus(params: {
   let includeProvCol = true;
   let includeReviewFlagCol = params.driverStatus === 'APROBADO';
   let includePendingReviewCol = params.driverStatus === 'APROBADO';
+  let includeAdmissionCols = params.driverStatus === 'APROBADO';
 
   const attemptUserUpdate = async () => {
     const payload: Record<string, unknown> = { ...baseUpdate };
@@ -6274,12 +6261,20 @@ export async function updateAdminSplitUserStatus(params: {
     if (includePendingReviewCol) {
       payload.documentos_en_revision = [];
     }
+    if (includeAdmissionCols) {
+      payload.verificado_admin = true;
+      payload.estado_documentos = 'aprobado';
+    }
     return sb.from('usuarios').update(payload).eq('uid', params.targetUid).select(USUARIOS_CORE_COLS).single();
   };
 
   let userRes = await attemptUserUpdate();
-  for (let retry = 0; retry < 4 && userRes.error; retry += 1) {
+  for (let retry = 0; retry < 5 && userRes.error; retry += 1) {
     let handled = false;
+    if (isMissingAdmissionColumnError(userRes.error) && includeAdmissionCols) {
+      includeAdmissionCols = false;
+      handled = true;
+    }
     if (isMissingSplitStatusColumnError(userRes.error) && includeSplitCols) {
       includeSplitCols = false;
       handled = true;
@@ -11276,16 +11271,25 @@ export async function assertActorCanManageTarget(params: {
     throw err;
   }
 
-  // 1. SUPER_ADMIN account is armored: nobody can demote, revoke, block, or edit it
+  // 1. SUPER_ADMIN account is armored against role revocation, demotion, deletion, or blocking,
+  //    while allowing SUPER_ADMIN (or an authorized ADMIN) to update operational driver/passenger status.
   if (targetAuthority === 'SUPER_ADMIN') {
     if (params.action === 'revoke' || params.action === 'promote' || params.action === 'block') {
       const err = new Error(
-        'Operación bloqueada: la cuenta del Administrador Principal (SUPER_ADMIN) está blindada y es inamovible.'
+        'Operación bloqueada: la cuenta del Administrador Principal (SUPER_ADMIN) está blindada y no puede ser bloqueada, eliminada ni revocada.'
       );
       (err as Error & { statusCode?: number }).statusCode = 403;
       throw err;
     }
-    if (actorAuthority !== 'SUPER_ADMIN' || params.actorUid !== params.targetUid) {
+    if (params.action === 'status') {
+      if (actorAuthority !== 'SUPER_ADMIN' && actorAuthority !== 'ADMIN') {
+        const err = new Error(
+          'Operación bloqueada: solo el Administrador Principal (SUPER_ADMIN) o un Administrador autorizado (ADMIN) puede cambiar el estado operativo del SUPER_ADMIN.'
+        );
+        (err as Error & { statusCode?: number }).statusCode = 403;
+        throw err;
+      }
+    } else if (actorAuthority !== 'SUPER_ADMIN' || params.actorUid !== params.targetUid) {
       const err = new Error(
         'Operación bloqueada: nadie (ni ADMIN ni SOPORTE) puede editar, bloquear o modificar al Administrador Principal (SUPER_ADMIN).'
       );

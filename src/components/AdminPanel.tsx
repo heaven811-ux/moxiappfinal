@@ -717,7 +717,7 @@ export function AdminPanel({
   const canChangeTargetStatus = (target: KycApplicationRecord): boolean => {
     const targetAuth = getEffectiveAuthority(target);
     if (targetAuth === 'SUPER_ADMIN') {
-      return false;
+      return isSuperAdmin || isAdminGeneral;
     }
     if (targetAuth === 'ADMIN') {
       return isSuperAdmin;
@@ -726,6 +726,14 @@ export function AdminPanel({
       return isAdminGeneral;
     }
     return isAdminGeneral || isSupportRole;
+  };
+
+  const canBlockTargetAccount = (target: KycApplicationRecord): boolean => {
+    const targetAuth = getEffectiveAuthority(target);
+    if (targetAuth === 'SUPER_ADMIN') {
+      return false;
+    }
+    return canChangeTargetStatus(target);
   };
 
   const canDeleteTargetUser = (target: KycApplicationRecord): boolean => {
@@ -741,7 +749,7 @@ export function AdminPanel({
     if (!isAdminGeneral) return false;
     if (target.verificado_admin === true) return false;
     const targetAuth = getEffectiveAuthority(target);
-    if (targetAuth === 'SUPER_ADMIN') return false;
+    if (targetAuth === 'SUPER_ADMIN') return isSuperAdmin || isAdminGeneral;
     if (targetAuth === 'ADMIN') return isSuperAdmin;
     return true;
   };
@@ -1396,8 +1404,20 @@ export function AdminPanel({
       setProvisionalPickerUid(null);
       setUsersProvisionalPickerUid(null);
       if (nextStatus === 'APROBADO') {
+        setAdminNotes((prev) => {
+          if (!prev[app.uid]) return prev;
+          const next = { ...prev };
+          delete next[app.uid];
+          return next;
+        });
+        setUsersAdminNotes((prev) => {
+          if (!prev[app.uid]) return prev;
+          const next = { ...prev };
+          delete next[app.uid];
+          return next;
+        });
         setActionSuccess(
-          `Aprobado completo guardado para ${app.full_name}. Ya puede trabajar sin restricciones en Moxi.`
+          `Aprobado completo guardado para ${app.full_name}. Nota de revisión limpiada y ya puede trabajar sin restricciones en Moxi.`
         );
       } else if (nextStatus === 'PENDIENTE_VERIFICACION' && permisoProvisionalHasta) {
         const formatted = formatProvisionalDateEs(
@@ -1685,6 +1705,14 @@ export function AdminPanel({
         reason: noteText,
       });
       setUsersProvisionalPickerUid(null);
+      if (patch.driverStatus === 'APROBADO' && !noteText) {
+        setUsersAdminNotes((prev) => {
+          if (!prev[u.uid]) return prev;
+          const next = { ...prev };
+          delete next[u.uid];
+          return next;
+        });
+      }
       setDirectUsers((prev) => prev.map((item) => (item.uid === u.uid ? updated : item)));
       setApplications((prev) => prev.map((item) => (item.uid === u.uid ? updated : item)));
 
@@ -3109,6 +3137,15 @@ export function AdminPanel({
                       )}
                     </div>
 
+                    {getEffectiveAuthority(app) === 'SUPER_ADMIN' && (
+                      <div className="rounded-xl border border-[#FACC15] bg-[#111827] text-[#FEF9C3] px-3 py-2 text-[11px] font-semibold flex items-start gap-2">
+                        <Lock className="w-3.5 h-3.5 text-[#FACC15] shrink-0 mt-0.5" />
+                        <span>
+                          Blindaje activo (SUPER_ADMIN): puedes cambiar tu estado operativo de conductor y limpiar la nota de revisión, pero nadie puede bloquear, eliminar ni quitar tu rol de administrador.
+                        </span>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-2 pt-1">
                       {canAdmitTargetUser(app) && (
                         <button
@@ -3125,7 +3162,7 @@ export function AdminPanel({
                       <button
                         type="button"
                         disabled={processingUid === app.uid}
-                        onClick={() => void handleDecision(app, 'APROBADO', null)}
+                        onClick={() => void handleDecision(app, 'APROBADO', null, { customNote: '' })}
                         className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                       >
                         <CheckCircle2 className="w-4 h-4" />
@@ -3160,13 +3197,30 @@ export function AdminPanel({
 
                       <button
                         type="button"
-                        disabled={processingUid === app.uid}
+                        disabled={processingUid === app.uid || !canBlockTargetAccount(app)}
+                        title={
+                          !canBlockTargetAccount(app)
+                            ? 'Cuenta Principal Blindada (SUPER_ADMIN): no se puede bloquear ni rechazar.'
+                            : undefined
+                        }
                         onClick={() => void handleDecision(app, 'RECHAZADO', null)}
-                        className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                        className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                       >
                         <XCircle className="w-4 h-4" />
                         Rechazar
                       </button>
+
+                      {app.rejection_reason && (
+                        <button
+                          type="button"
+                          disabled={processingUid === app.uid}
+                          onClick={() => void handleDecision(app, 'APROBADO', null, { customNote: '' })}
+                          className="min-h-[44px] px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          Limpiar nota de revisión
+                        </button>
+                      )}
 
                       {canDeleteTargetUser(app) && (
                         <button
@@ -3247,7 +3301,7 @@ export function AdminPanel({
                     <Lock className="w-4 h-4 text-slate-500 shrink-0" />
                     <span>
                       {getEffectiveAuthority(app) === 'SUPER_ADMIN'
-                        ? 'Cuenta Principal Blindada (SUPER_ADMIN): nadie puede bloquearla ni modificar su estado.'
+                        ? 'Cuenta Principal Blindada (SUPER_ADMIN): solo el propio SUPER_ADMIN o un ADMIN autorizado puede cambiar su estado operativo.'
                         : 'Cuenta de Administrador Supervisor (ADMIN): solo el Administrador Principal (SUPER_ADMIN) puede modificar su estado.'}
                     </span>
                   </div>
@@ -3812,13 +3866,18 @@ export function AdminPanel({
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={processingUid === u.uid}
+                                    disabled={processingUid === u.uid || !canBlockTargetAccount(u)}
+                                    title={
+                                      !canBlockTargetAccount(u)
+                                        ? 'Cuenta Principal Blindada (SUPER_ADMIN): no se puede bloquear.'
+                                        : undefined
+                                    }
                                     onClick={() =>
                                       void handleSplitUserStatusChange(u, {
                                         passengerStatus: 'BLOQUEADO',
                                       })
                                     }
-                                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                                    className={`min-h-[34px] px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                       passengerSplitStatus === 'BLOQUEADO'
                                         ? 'bg-red-600 text-white shadow-sm'
                                         : 'text-slate-700 hover:bg-white'
@@ -3840,6 +3899,7 @@ export function AdminPanel({
                                     onClick={() =>
                                       void handleSplitUserStatusChange(u, {
                                         driverStatus: 'APROBADO',
+                                        reason: '',
                                       })
                                     }
                                     className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
@@ -3869,13 +3929,18 @@ export function AdminPanel({
                                   </button>
                                   <button
                                     type="button"
-                                    disabled={processingUid === u.uid}
+                                    disabled={processingUid === u.uid || !canBlockTargetAccount(u)}
+                                    title={
+                                      !canBlockTargetAccount(u)
+                                        ? 'Cuenta Principal Blindada (SUPER_ADMIN): no se puede bloquear.'
+                                        : undefined
+                                    }
                                     onClick={() =>
                                       void handleSplitUserStatusChange(u, {
                                         driverStatus: 'BLOQUEADO_CONDUCTOR',
                                       })
                                     }
-                                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                                    className={`min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                       driverSplitStatus === 'BLOQUEADO_CONDUCTOR'
                                         ? 'bg-red-600 text-white shadow-sm'
                                         : 'text-slate-700 hover:bg-white'
@@ -3977,6 +4042,86 @@ export function AdminPanel({
                           </div>
                         </div>
 
+                        {getEffectiveAuthority(u) === 'SUPER_ADMIN' && (
+                          <div className="rounded-xl border border-[#FACC15] bg-[#111827] text-[#FEF9C3] px-3 py-2 text-[11px] font-semibold flex items-start gap-2">
+                            <Lock className="w-3.5 h-3.5 text-[#FACC15] shrink-0 mt-0.5" />
+                            <span>
+                              Blindaje activo (SUPER_ADMIN): puedes cambiar tu estado operativo de conductor y limpiar la nota de revisión, pero nadie puede bloquear, eliminar ni quitar tu rol de administrador.
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={processingUid === u.uid}
+                            onClick={() =>
+                              void handleDecision(u, 'APROBADO', null, { customNote: '' })
+                            }
+                            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            {processingUid === u.uid ? 'Procesando...' : 'Aprobado completo'}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={processingUid === u.uid}
+                            onClick={() => {
+                              setUsersProvisionalPickerUid((prev) => (prev === u.uid ? null : u.uid));
+                              setUsersProvisionalDates((prev) => ({
+                                ...prev,
+                                [u.uid]: prev[u.uid] || getBogotaDateOffset(7),
+                              }));
+                            }}
+                            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] border border-[#111827] text-[#111827] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Calendar className="w-4 h-4" />
+                            Pendiente CON permiso para trabajar
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={processingUid === u.uid}
+                            onClick={() =>
+                              void handleDecision(u, 'PENDIENTE_VERIFICACION', null)
+                            }
+                            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                          >
+                            <Clock className="w-4 h-4" />
+                            Pendiente SIN permiso para trabajar
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={processingUid === u.uid || !canBlockTargetAccount(u)}
+                            title={
+                              !canBlockTargetAccount(u)
+                                ? 'Cuenta Principal Blindada (SUPER_ADMIN): no se puede bloquear ni rechazar.'
+                                : undefined
+                            }
+                            onClick={() => void handleDecision(u, 'RECHAZADO', null)}
+                            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                          >
+                            <XCircle className="w-4 h-4" />
+                            Rechazar
+                          </button>
+
+                          {u.rejection_reason && (
+                            <button
+                              type="button"
+                              disabled={processingUid === u.uid}
+                              onClick={() =>
+                                void handleDecision(u, 'APROBADO', null, { customNote: '' })
+                              }
+                              className="min-h-[42px] px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              Limpiar nota de revisión
+                            </button>
+                          )}
+                        </div>
+
                         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                           <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
                             <div className="flex items-center justify-between gap-2">
@@ -4009,13 +4154,18 @@ export function AdminPanel({
                               </button>
                               <button
                                 type="button"
-                                disabled={processingUid === u.uid}
+                                disabled={processingUid === u.uid || !canBlockTargetAccount(u)}
+                                title={
+                                  !canBlockTargetAccount(u)
+                                    ? 'Cuenta Principal Blindada (SUPER_ADMIN): no se puede bloquear.'
+                                    : undefined
+                                }
                                 onClick={() =>
                                   void handleSplitUserStatusChange(u, {
                                     passengerStatus: 'BLOQUEADO',
                                   })
                                 }
-                                className={`flex-1 min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                                className={`flex-1 min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                   passengerSplitStatus === 'BLOQUEADO'
                                     ? 'bg-red-600 text-white ring-2 ring-red-200'
                                     : 'bg-white border border-slate-200 text-slate-700 hover:bg-red-50'
@@ -4047,6 +4197,7 @@ export function AdminPanel({
                                 onClick={() =>
                                   void handleSplitUserStatusChange(u, {
                                     driverStatus: 'APROBADO',
+                                    reason: '',
                                   })
                                 }
                                 className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
@@ -4098,13 +4249,18 @@ export function AdminPanel({
 
                               <button
                                 type="button"
-                                disabled={processingUid === u.uid}
+                                disabled={processingUid === u.uid || !canBlockTargetAccount(u)}
+                                title={
+                                  !canBlockTargetAccount(u)
+                                    ? 'Cuenta Principal Blindada (SUPER_ADMIN): no se puede bloquear.'
+                                    : undefined
+                                }
                                 onClick={() =>
                                   void handleSplitUserStatusChange(u, {
                                     driverStatus: 'BLOQUEADO_CONDUCTOR',
                                   })
                                 }
-                                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                                className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                                   driverSplitStatus === 'BLOQUEADO_CONDUCTOR'
                                     ? 'bg-red-600 text-white ring-2 ring-red-200'
                                     : 'bg-white border border-slate-200 text-slate-700 hover:bg-red-50'
@@ -4209,7 +4365,7 @@ export function AdminPanel({
                           <Lock className="w-4 h-4 text-slate-500 shrink-0" />
                           <span>
                             {getEffectiveAuthority(u) === 'SUPER_ADMIN'
-                              ? 'Cuenta Principal Blindada (SUPER_ADMIN): nadie puede bloquearla ni cambiarle el estado.'
+                              ? 'Cuenta Principal Blindada (SUPER_ADMIN): solo el propio SUPER_ADMIN o un ADMIN autorizado puede cambiar su estado operativo.'
                               : 'Cuenta de Administrador Supervisor (ADMIN): solo el Administrador Principal (SUPER_ADMIN) puede gestionarla.'}
                           </span>
                         </div>
