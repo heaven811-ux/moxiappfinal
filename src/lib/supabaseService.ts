@@ -746,21 +746,43 @@ export async function registerAdditionalVehicle(params: {
   vehicles: MotorcyclePlate[];
 }> {
   const headers = await getAuthHeaders();
+  const cleanPlate = normalizePlate(params.plate);
+  const cleanBrand = params.motoBrand.trim();
+  const cleanModel = params.motoModel.trim();
+  const cleanColor = params.motoColor.trim();
   const res = await fetch('/api/vehiculos/registrar', {
     method: 'POST',
     headers,
     body: JSON.stringify({
       ...params,
-      plate: normalizePlate(params.plate),
+      plate: cleanPlate,
+      placa: cleanPlate,
+      vehicleType: params.vehicleType,
+      tipo_vehiculo: params.vehicleType,
+      motoBrand: cleanBrand,
+      marca: cleanBrand,
+      motoModel: cleanModel,
+      modelo: cleanModel,
+      motoColor: cleanColor,
+      color: cleanColor,
+      ...(params.soatVencimiento ? { soat_vencimiento: params.soatVencimiento } : {}),
+      ...(params.tecnomecanicaVencimiento
+        ? { tecno_vencimiento: params.tecnomecanicaVencimiento }
+        : {}),
     }),
   });
   const data = await parseJsonSafely<{
     vehicle?: VehiculoDto;
     vehicles?: VehiculoDto[];
     error?: string;
+    message?: string;
   }>(res);
   if (!res.ok || !data?.vehicle) {
-    throw new Error(data?.error || 'No se pudo registrar el vehículo.');
+    throw new Error(
+      data?.error ||
+        data?.message ||
+        `No se pudo guardar el vehículo en Supabase (HTTP ${res.status}).`
+    );
   }
   return {
     vehicle: mapVehiculoDto(data.vehicle),

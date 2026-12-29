@@ -212,6 +212,14 @@ export function DriverConsole({
   activeRideRef.current = activeRide;
   const onRideUpdatedRef = useRef(onRideUpdated);
   onRideUpdatedRef.current = onRideUpdated;
+  const vehicleDocsFormRef = useRef<HTMLFormElement | null>(null);
+  const addVehicleFormRef = useRef<HTMLFormElement | null>(null);
+
+  const scrollVehicleModalTop = (ref: { current: HTMLFormElement | null }) => {
+    window.setTimeout(() => {
+      ref.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }, 30);
+  };
 
   useEffect(() => {
     let active = true;
@@ -723,8 +731,11 @@ export function DriverConsole({
       );
     } catch (err) {
       setNewVehicleError(
-        err instanceof Error ? err.message : 'No pudimos registrar el vehículo adicional.'
+        err instanceof Error
+          ? `Error al guardar en Supabase: ${err.message}`
+          : 'Error al guardar en Supabase: No pudimos registrar el vehículo adicional.'
       );
+      scrollVehicleModalTop(addVehicleFormRef);
     } finally {
       setSavingNewVehicle(false);
     }
@@ -793,6 +804,18 @@ export function DriverConsole({
 
       const nextRole = userProfile.role === 'passenger' ? 'both' : userProfile.role;
 
+      const compressedPhotos: Partial<Record<KycDocType, string>> = {};
+      await Promise.all(
+        (Object.entries(photos) as [KycDocType, string | undefined][]).map(
+          async ([docType, url]) => {
+            if (!url) return;
+            compressedPhotos[docType] = url.startsWith('data:image/')
+              ? await compressVehiclePhoto(url, 900, 0.7)
+              : url;
+          }
+        )
+      );
+
       await syncKycApplication({
         fullName: userProfile.fullName,
         phone: userProfile.phone,
@@ -807,7 +830,7 @@ export function DriverConsole({
         motoBrand: motoBrand.trim(),
         motoModel: motoModel.trim() || VEHICLE_TYPE_META[vehicleType].defaultModel,
         motoColor: motoColor.trim(),
-        photos,
+        photos: compressedPhotos,
         licenseExpiry,
         soatVencimiento,
         tecnomecanicaVencimiento,
@@ -815,14 +838,15 @@ export function DriverConsole({
 
       setEditingVehicleInModal(false);
       setShowVehicleDocsModal(false);
-      setSavedNotice('Datos y fotografías enviados al Panel Administrador para revisión.');
+      setSavedNotice('Datos y fotografías guardados en Supabase y enviados al Panel Administrador.');
       await Promise.all([onProfileUpdated(), onPlateUpdated(), refreshDriverVehicles()]);
     } catch (err) {
       setErrorMsg(
         err instanceof Error
-          ? err.message
-          : 'No pudimos guardar tu vehículo y documentos de verificación.'
+          ? `Error al guardar en Supabase: ${err.message}`
+          : 'Error al guardar en Supabase: No pudimos guardar tu vehículo y documentos de verificación.'
       );
+      scrollVehicleModalTop(vehicleDocsFormRef);
     } finally {
       setSaving(false);
     }
@@ -2155,6 +2179,7 @@ export function DriverConsole({
                 onClick={() => {
                   setShowVehicleDocsModal(false);
                   setEditingVehicleInModal(false);
+                  setErrorMsg(null);
                 }}
                 className="min-w-[40px] min-h-[40px] rounded-xl hover:bg-slate-100 flex items-center justify-center cursor-pointer"
                 aria-label="Cerrar ventana"
@@ -2163,7 +2188,19 @@ export function DriverConsole({
               </button>
             </div>
 
-            <form onSubmit={handleSaveMoto} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 pb-10 space-y-4">
+            <form
+              ref={vehicleDocsFormRef}
+              onSubmit={handleSaveMoto}
+              className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 sm:px-6 py-4 pb-10 space-y-4"
+            >
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800"
+                >
+                  {errorMsg}
+                </div>
+              )}
               {!editingVehicleInModal ? (
                 <div className="rounded-2xl bg-[#111827] text-white p-4 sm:p-5 space-y-3">
                   <div className="flex items-center justify-between gap-3">
@@ -2651,7 +2688,14 @@ export function DriverConsole({
                 </div>
               </div>
 
-              {errorMsg && <p className="text-xs text-red-600 font-medium">{errorMsg}</p>}
+              {errorMsg && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800"
+                >
+                  {errorMsg}
+                </div>
+              )}
 
               <div className="flex gap-2.5 pt-1">
                 <button
@@ -2710,9 +2754,18 @@ export function DriverConsole({
             </div>
 
             <form
+              ref={addVehicleFormRef}
               onSubmit={handleRegisterNewVehicle}
               className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-5 py-4 space-y-4"
             >
+              {newVehicleError && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800"
+                >
+                  {newVehicleError}
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-bold text-[#111827] mb-2">
                   Tipo de vehículo
@@ -2904,7 +2957,12 @@ export function DriverConsole({
               </div>
 
               {newVehicleError && (
-                <p className="text-xs text-red-600 font-semibold">{newVehicleError}</p>
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-red-300 bg-red-50 px-3.5 py-2.5 text-xs font-semibold text-red-800"
+                >
+                  {newVehicleError}
+                </div>
               )}
 
               <div className="flex gap-2.5 pt-1">

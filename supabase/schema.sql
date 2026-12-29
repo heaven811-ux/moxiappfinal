@@ -37,6 +37,12 @@ CREATE TABLE IF NOT EXISTS public.usuarios (
   city TEXT NOT NULL DEFAULT 'Bogotá',
   role TEXT NOT NULL DEFAULT 'passenger' CHECK (role IN ('passenger', 'driver', 'both', 'SUPER_ADMIN', 'ADMIN', 'SOPORTE')),
   active_plate TEXT NOT NULL DEFAULT '',
+  placa TEXT NOT NULL DEFAULT '',
+  marca TEXT NOT NULL DEFAULT '',
+  modelo TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '',
+  soat_vencimiento DATE,
+  tecno_vencimiento DATE,
   photo_url TEXT NOT NULL DEFAULT '',
   foto_perfil_path TEXT NOT NULL DEFAULT '',
   cedula_frente_path TEXT NOT NULL DEFAULT '',
@@ -64,6 +70,12 @@ CREATE TABLE IF NOT EXISTS public.usuarios (
 );
 
 ALTER TABLE public.usuarios
+  ADD COLUMN IF NOT EXISTS placa TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS marca TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS modelo TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS color TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS soat_vencimiento DATE,
+  ADD COLUMN IF NOT EXISTS tecno_vencimiento DATE,
   ADD COLUMN IF NOT EXISTS estado_verificacion TEXT NOT NULL DEFAULT 'PENDIENTE_VERIFICACION',
   ADD COLUMN IF NOT EXISTS es_conductor BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS calificacion_promedio NUMERIC(3,2) NOT NULL DEFAULT 5.00,

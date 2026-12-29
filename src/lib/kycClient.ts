@@ -361,16 +361,37 @@ export async function syncKycApplication(payload: {
   fechaAceptacionTerminos?: string;
 }): Promise<KycApplicationRecord> {
   const headers = await getAuthHeaders();
+  const bodyPayload: Record<string, unknown> = {
+    ...payload,
+    ...(payload.plate ? { placa: payload.plate } : {}),
+    ...(payload.vehicleType ? { tipo_vehiculo: payload.vehicleType } : {}),
+    ...(payload.motoBrand ? { marca: payload.motoBrand } : {}),
+    ...(payload.motoModel ? { modelo: payload.motoModel } : {}),
+    ...(payload.motoColor ? { color: payload.motoColor } : {}),
+    ...(payload.soatVencimiento ? { soat_vencimiento: payload.soatVencimiento } : {}),
+    ...(payload.tecnomecanicaVencimiento
+      ? { tecno_vencimiento: payload.tecnomecanicaVencimiento }
+      : {}),
+  };
   const res = await fetch('/api/registro/sincronizar', {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify(bodyPayload),
   });
   const data = await parseJsonSafely<
-    (KycApplicationRecord | { application?: KycApplicationRecord }) & { error?: string }
+    (KycApplicationRecord | { application?: KycApplicationRecord }) & {
+      error?: string;
+      message?: string;
+    }
   >(res);
   if (!res.ok || !data) {
-    throw new Error(data?.error || 'No se pudo sincronizar la solicitud de verificación.');
+    throw new Error(
+      describeFailedResponse(
+        res,
+        data?.error || data?.message,
+        'No se pudo guardar el vehículo y tus datos en Supabase'
+      )
+    );
   }
   return 'application' in data && data.application ? data.application : (data as KycApplicationRecord);
 }

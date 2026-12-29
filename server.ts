@@ -1129,15 +1129,23 @@ app.post(
   requireFirebaseAuth,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body || {}) as Record<string, unknown>;
-    const vehicleType = parseOptionalVehicleType(body.vehicleType) || 'moto';
-    const rawPlate = typeof body.plate === 'string' ? body.plate : '';
+    const vehicleType =
+      parseOptionalVehicleType(body.vehicleType ?? body.tipo_vehiculo) || 'moto';
+    const rawPlate =
+      typeof body.plate === 'string'
+        ? body.plate
+        : typeof body.placa === 'string'
+        ? body.placa
+        : '';
     const cleanPlate = rawPlate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
     const meta = VEHICLE_TYPE_META[vehicleType];
+    const rawMotoBrand = body.motoBrand ?? body.marca;
     const motoBrand =
-      typeof body.motoBrand === 'string' ? body.motoBrand.trim().slice(0, 40) : '';
+      typeof rawMotoBrand === 'string' ? rawMotoBrand.trim().slice(0, 40) : '';
+    const rawMotoModel = body.motoModel ?? body.modelo;
     const motoModel =
-      typeof body.motoModel === 'string' && body.motoModel.trim()
-        ? body.motoModel.trim().slice(0, 50)
+      typeof rawMotoModel === 'string' && rawMotoModel.trim()
+        ? rawMotoModel.trim().slice(0, 50)
         : meta.defaultModel;
     const rawMotoColor = body.motoColor ?? body.color;
     const motoColor =
@@ -3593,22 +3601,34 @@ app.post(
         ? body.emergencyContactPhone.trim().slice(0, 20)
         : existing?.emergency_contact_phone || '';
 
-    const isDriverRole = role === 'driver' || role === 'both';
-    const plate =
+    const rawPlateSync =
       typeof body.plate === 'string'
-        ? body.plate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
-        : existing?.active_plate || existingVeh?.plate || '';
+        ? body.plate
+        : typeof body.placa === 'string'
+        ? body.placa
+        : '';
+    const plate = rawPlateSync
+      ? rawPlateSync.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+      : existing?.active_plate || existingVeh?.plate || '';
+    const isPrivilegedRole =
+      role === 'SUPER_ADMIN' || role === 'ADMIN' || role === 'SOPORTE';
+    const isDriverRole =
+      role === 'driver' ||
+      role === 'both' ||
+      (isPrivilegedRole && Boolean(plate || existingVeh || existing?.active_plate));
     const vehicleType =
       parseOptionalVehicleType(body.vehicleType ?? body.tipo_vehiculo) ||
       existingVeh?.vehicle_type ||
       'moto';
+    const rawBrandSync = body.motoBrand ?? body.marca;
     const motoBrand =
-      typeof body.motoBrand === 'string'
-        ? body.motoBrand.trim().slice(0, 40)
+      typeof rawBrandSync === 'string'
+        ? rawBrandSync.trim().slice(0, 40)
         : existingVeh?.moto_brand || '';
+    const rawModelSync = body.motoModel ?? body.modelo;
     const motoModel =
-      typeof body.motoModel === 'string'
-        ? body.motoModel.trim().slice(0, 50)
+      typeof rawModelSync === 'string'
+        ? rawModelSync.trim().slice(0, 50)
         : existingVeh?.moto_model || VEHICLE_TYPE_META[vehicleType].defaultModel;
     const rawColor = body.motoColor ?? body.color;
     const motoColor =
