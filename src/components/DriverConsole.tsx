@@ -201,6 +201,7 @@ export function DriverConsole({
   const [newVehiclePhotos, setNewVehiclePhotos] = useState<Partial<Record<KycDocType, string>>>({});
   const [newVehicleSoatExpiry, setNewVehicleSoatExpiry] = useState<string>('');
   const [newVehicleTecnoExpiry, setNewVehicleTecnoExpiry] = useState<string>('');
+  const [newVehicleLicenseExpiry, setNewVehicleLicenseExpiry] = useState<string>('');
   const [newManualPlateMode, setNewManualPlateMode] = useState<boolean>(false);
   const [showNewPlateScanner, setShowNewPlateScanner] = useState<boolean>(false);
   const [savingNewVehicle, setSavingNewVehicle] = useState<boolean>(false);
@@ -248,23 +249,25 @@ export function DriverConsole({
   }, []);
 
   useEffect(() => {
+    const resolvedLic =
+      driverPlate?.licenciaVencimiento || userProfile.licenciaVencimiento || '';
+    const resolvedSoat =
+      driverPlate?.soatVencimiento || userProfile.soatVencimiento || '';
+    const resolvedTecno =
+      driverPlate?.tecnomecanicaVencimiento || userProfile.tecnoVencimiento || '';
     if (driverPlate) {
       setPlate(driverPlate.plate);
       setVehicleType(resolveVehicleType(driverPlate));
       setMotoBrand(driverPlate.motoBrand);
       setMotoModel(driverPlate.motoModel);
       setMotoColor(driverPlate.motoColor);
-      setLicenseExpiry(
-        driverPlate.licenciaVencimiento ? driverPlate.licenciaVencimiento.slice(0, 10) : ''
-      );
-      setSoatVencimiento(
-        driverPlate.soatVencimiento ? driverPlate.soatVencimiento.slice(0, 10) : ''
-      );
-      setTecnomecanicaVencimiento(
-        driverPlate.tecnomecanicaVencimiento
-          ? driverPlate.tecnomecanicaVencimiento.slice(0, 10)
-          : ''
-      );
+      setLicenseExpiry(resolvedLic ? resolvedLic.slice(0, 10) : '');
+      setSoatVencimiento(resolvedSoat ? resolvedSoat.slice(0, 10) : '');
+      setTecnomecanicaVencimiento(resolvedTecno ? resolvedTecno.slice(0, 10) : '');
+    } else {
+      if (resolvedLic) setLicenseExpiry((prev) => prev || resolvedLic.slice(0, 10));
+      if (resolvedSoat) setSoatVencimiento((prev) => prev || resolvedSoat.slice(0, 10));
+      if (resolvedTecno) setTecnomecanicaVencimiento((prev) => prev || resolvedTecno.slice(0, 10));
     }
   }, [
     driverPlate?.plate,
@@ -275,6 +278,9 @@ export function DriverConsole({
     driverPlate?.licenciaVencimiento,
     driverPlate?.soatVencimiento,
     driverPlate?.tecnomecanicaVencimiento,
+    userProfile.licenciaVencimiento,
+    userProfile.soatVencimiento,
+    userProfile.tecnoVencimiento,
   ]);
 
   const refreshDriverVehicles = useCallback(async () => {
@@ -631,6 +637,12 @@ export function DriverConsole({
     setNewVehiclePhotos({});
     setNewVehicleSoatExpiry('');
     setNewVehicleTecnoExpiry('');
+    setNewVehicleLicenseExpiry(
+      licenseExpiry ||
+        driverPlate?.licenciaVencimiento?.slice(0, 10) ||
+        userProfile.licenciaVencimiento?.slice(0, 10) ||
+        ''
+    );
     setNewManualPlateMode(false);
     setNewVehicleError(null);
     setShowAddVehicleModal(true);
@@ -671,30 +683,42 @@ export function DriverConsole({
       setNewVehicleError(
         `Ingresa o escanea la placa de 6 caracteres de tu ${meta.label.toLowerCase()} (${meta.plateHint}).`
       );
+      scrollVehicleModalTop(addVehicleFormRef);
       return;
     }
     if (newVehicleBrand.trim().length < 2 || newVehicleColor.trim().length < 2) {
       setNewVehicleError(`Ingresa la marca y el color de tu ${meta.label.toLowerCase()}.`);
+      scrollVehicleModalTop(addVehicleFormRef);
       return;
     }
     if (!newVehiclePhotos.plate_photo) {
       setNewVehicleError('Debes tomar la Foto de placa en vivo de este vehículo.');
+      scrollVehicleModalTop(addVehicleFormRef);
       return;
     }
     if (!newVehiclePhotos.vehicle_photo) {
       setNewVehicleError('Debes subir la Foto del vehículo / moto.');
+      scrollVehicleModalTop(addVehicleFormRef);
       return;
     }
     if (!newVehiclePhotos.property_card) {
       setNewVehicleError('Debes subir la Tarjeta de Propiedad del vehículo.');
+      scrollVehicleModalTop(addVehicleFormRef);
       return;
     }
     if (!newVehicleSoatExpiry) {
       setNewVehicleError('Debes ingresar la fecha de vencimiento del SOAT.');
+      scrollVehicleModalTop(addVehicleFormRef);
       return;
     }
     if (!newVehicleTecnoExpiry) {
       setNewVehicleError('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
+      scrollVehicleModalTop(addVehicleFormRef);
+      return;
+    }
+    if (!newVehicleLicenseExpiry) {
+      setNewVehicleError('Debes ingresar la fecha de vencimiento de tu Licencia de Conducción (Pase).');
+      scrollVehicleModalTop(addVehicleFormRef);
       return;
     }
 
@@ -720,9 +744,10 @@ export function DriverConsole({
         photos: compressedPhotos,
         soatVencimiento: newVehicleSoatExpiry,
         tecnomecanicaVencimiento: newVehicleTecnoExpiry,
-        ...(licenseExpiry ? { licenciaVencimiento: licenseExpiry } : {}),
+        licenciaVencimiento: newVehicleLicenseExpiry,
         setAsActive: true,
       });
+      setLicenseExpiry(newVehicleLicenseExpiry);
       setDriverVehicles(res.vehicles);
       setShowAddVehicleModal(false);
       await Promise.all([onProfileUpdated(), onPlateUpdated()]);
@@ -746,51 +771,55 @@ export function DriverConsole({
     setErrorMsg(null);
     setSavedNotice(null);
     const cleanPlate = normalizePlate(plate);
+    const failValidation = (msg: string) => {
+      setErrorMsg(msg);
+      scrollVehicleModalTop(vehicleDocsFormRef);
+    };
     if (!BLUEPRINT_LIMITS.PLATE_REGEX.test(cleanPlate)) {
-      setErrorMsg('Ingresa una placa válida de 5 a 8 caracteres (ej. ABC12D).');
+      failValidation('Ingresa una placa válida de 5 a 8 caracteres (ej. ABC12D).');
       return;
     }
     if (motoBrand.trim().length < 2 || motoColor.trim().length < 2) {
-      setErrorMsg('Ingresa la marca y el color del vehículo.');
+      failValidation('Ingresa la marca y el color del vehículo.');
       return;
     }
     if (emergencyContactName.trim().length < BLUEPRINT_LIMITS.NAME_MIN) {
-      setErrorMsg('Ingresa el nombre de tu contacto de emergencia.');
+      failValidation('Ingresa el nombre de tu contacto de emergencia.');
       return;
     }
     if (
       !BLUEPRINT_LIMITS.PHONE_REGEX.test(emergencyContactPhone.trim()) ||
       emergencyContactPhone.trim().length < BLUEPRINT_LIMITS.PHONE_MIN
     ) {
-      setErrorMsg('Ingresa un teléfono válido para tu contacto de emergencia.');
+      failValidation('Ingresa un teléfono válido para tu contacto de emergencia.');
       return;
     }
     if (!photos.plate_photo) {
-      setErrorMsg('Debes tomar la Foto de placa en vivo de tu vehículo.');
+      failValidation('Debes tomar la Foto de placa en vivo de tu vehículo.');
       return;
     }
     if (!photos.vehicle_photo) {
-      setErrorMsg('Debes subir la Foto del vehículo / moto.');
+      failValidation('Debes subir la Foto del vehículo / moto.');
       return;
     }
     if (!photos.property_card) {
-      setErrorMsg('Debes subir la Tarjeta de Propiedad del vehículo.');
+      failValidation('Debes subir la Tarjeta de Propiedad del vehículo.');
       return;
     }
     if (!soatVencimiento) {
-      setErrorMsg('Debes ingresar la fecha de vencimiento del SOAT.');
+      failValidation('Debes ingresar la fecha de vencimiento del SOAT.');
       return;
     }
     if (!tecnomecanicaVencimiento) {
-      setErrorMsg('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
+      failValidation('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
       return;
     }
     if (!photos.driver_license) {
-      setErrorMsg('Debes subir la Foto de la Licencia de Conducción (Pase).');
+      failValidation('Debes subir la Foto de la Licencia de Conducción (Pase).');
       return;
     }
     if (!licenseExpiry) {
-      setErrorMsg('Debes ingresar la fecha de vencimiento de tu Licencia de Conducción (Pase).');
+      failValidation('Debes ingresar la fecha de vencimiento de tu Licencia de Conducción (Pase).');
       return;
     }
 
@@ -2946,6 +2975,26 @@ export function DriverConsole({
                     />
                     {newVehicleTecnoExpiry && (() => {
                       const st = evaluateDocumentExpiration(newVehicleTecnoExpiry, 'Tecnomecánica');
+                      return (
+                        <div className={`mt-1 inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${st.badgeClass}`}>
+                          {st.label}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#111827] mb-1">
+                      Vencimiento Licencia (Pase) *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={newVehicleLicenseExpiry}
+                      onChange={(e) => setNewVehicleLicenseExpiry(e.target.value)}
+                      className="w-full min-h-[36px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
+                    />
+                    {newVehicleLicenseExpiry && (() => {
+                      const st = evaluateLicenseExpiration(newVehicleLicenseExpiry);
                       return (
                         <div className={`mt-1 inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${st.badgeClass}`}>
                           {st.label}

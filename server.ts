@@ -843,7 +843,8 @@ app.post(
       return;
     }
 
-    const rawLicenseExpiry = body.licenseExpiry ?? body.licenciaVencimiento;
+    const rawLicenseExpiry =
+      body.licenseExpiry ?? body.licenciaVencimiento ?? body.licencia_vencimiento;
     const licenseExpiry =
       docType === 'driver_license' && typeof rawLicenseExpiry === 'string' && rawLicenseExpiry.trim()
         ? normalizeLicenseExpiryDate(rawLicenseExpiry)
@@ -900,7 +901,7 @@ app.post(
   requireFirebaseAuth,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body || {}) as Record<string, unknown>;
-    const raw = body.licenseExpiry ?? body.licenciaVencimiento;
+    const raw = body.licenseExpiry ?? body.licenciaVencimiento ?? body.licencia_vencimiento;
     const licenseExpiry = normalizeLicenseExpiryDate(raw);
     if (!licenseExpiry) {
       res.status(400).json({
@@ -3004,7 +3005,9 @@ app.post(
       photos: role === 'driver' ? photos : passengerPhotos,
       licenseExpiry:
         role === 'driver'
-          ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
+          ? normalizeLicenseExpiryDate(
+              body.licenseExpiry ?? body.licenciaVencimiento ?? body.licencia_vencimiento
+            )
           : null,
       soatVencimiento: role === 'driver' ? driverSoatExpiry : null,
       tecnomecanicaVencimiento: role === 'driver' ? driverTecnoExpiry : null,
@@ -3540,7 +3543,9 @@ app.post(
       ratePerMinute: vehicleScheme.ratePerMinute,
       photos,
       licenseExpiry: isDriverRole
-        ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
+        ? normalizeLicenseExpiryDate(
+            body.licenseExpiry ?? body.licenciaVencimiento ?? body.licencia_vencimiento
+          )
         : null,
       soatVencimiento: isDriverRole ? driverSoatExpiry : null,
       tecnomecanicaVencimiento: isDriverRole ? driverTecnoExpiry : null,
@@ -3662,7 +3667,9 @@ app.post(
       ratePerMinute: vehicleScheme.ratePerMinute,
       photos,
       licenseExpiry: isDriverRole
-        ? normalizeLicenseExpiryDate(body.licenseExpiry ?? body.licenciaVencimiento)
+        ? normalizeLicenseExpiryDate(
+            body.licenseExpiry ?? body.licenciaVencimiento ?? body.licencia_vencimiento
+          )
         : null,
       soatVencimiento: isDriverRole
         ? normalizeLicenseExpiryDate(body.soatVencimiento ?? body.soat_vencimiento ?? body.soatExpiry)

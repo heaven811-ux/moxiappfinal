@@ -270,7 +270,14 @@ export async function registerWithPhonePassword(payload: {
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        ...payload,
+        ...(payload.soatVencimiento ? { soat_vencimiento: payload.soatVencimiento } : {}),
+        ...(payload.tecnomecanicaVencimiento
+          ? { tecno_vencimiento: payload.tecnomecanicaVencimiento }
+          : {}),
+        ...(payload.licenseExpiry ? { licencia_vencimiento: payload.licenseExpiry } : {}),
+      }),
     },
     25_000,
     'El registro tardó demasiado en completarse. Intenta de nuevo.'
@@ -322,7 +329,14 @@ export async function submitKycRegistration(payload: {
   const res = await fetch('/api/registro/solicitud', {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      ...payload,
+      ...(payload.soatVencimiento ? { soat_vencimiento: payload.soatVencimiento } : {}),
+      ...(payload.tecnomecanicaVencimiento
+        ? { tecno_vencimiento: payload.tecnomecanicaVencimiento }
+        : {}),
+      ...(payload.licenseExpiry ? { licencia_vencimiento: payload.licenseExpiry } : {}),
+    }),
   });
   const data = await parseJsonSafely<KycApplicationRecord & { error?: string }>(res);
   if (!res.ok || !data) {
@@ -372,6 +386,7 @@ export async function syncKycApplication(payload: {
     ...(payload.tecnomecanicaVencimiento
       ? { tecno_vencimiento: payload.tecnomecanicaVencimiento }
       : {}),
+    ...(payload.licenseExpiry ? { licencia_vencimiento: payload.licenseExpiry } : {}),
   };
   const res = await fetch('/api/registro/sincronizar', {
     method: 'POST',

@@ -346,6 +346,9 @@ export interface UserProfile {
   city: string;
   role: UserRole;
   activePlate: string;
+  soatVencimiento?: string | null;
+  tecnoVencimiento?: string | null;
+  licenciaVencimiento?: string | null;
   photoUrl: string;
   emergencyContactName: string;
   emergencyContactPhone: string;

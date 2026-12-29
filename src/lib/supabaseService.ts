@@ -39,6 +39,9 @@ interface UsuarioDto {
   city: string;
   role: UserRole;
   active_plate: string;
+  soat_vencimiento?: string | null;
+  tecno_vencimiento?: string | null;
+  licencia_vencimiento?: string | null;
   photo_url: string;
   emergency_contact_name: string;
   emergency_contact_phone: string;
@@ -231,6 +234,9 @@ function mapUsuarioDto(dto: UsuarioDto): UserProfile {
     city: dto.city,
     role: dto.role,
     activePlate: dto.active_plate,
+    soatVencimiento: dto.soat_vencimiento ?? null,
+    tecnoVencimiento: dto.tecno_vencimiento ?? null,
+    licenciaVencimiento: dto.licencia_vencimiento ?? null,
     photoUrl: dto.photo_url,
     emergencyContactName: dto.emergency_contact_name,
     emergencyContactPhone: dto.emergency_contact_phone,
@@ -768,6 +774,9 @@ export async function registerAdditionalVehicle(params: {
       ...(params.soatVencimiento ? { soat_vencimiento: params.soatVencimiento } : {}),
       ...(params.tecnomecanicaVencimiento
         ? { tecno_vencimiento: params.tecnomecanicaVencimiento }
+        : {}),
+      ...(params.licenciaVencimiento
+        ? { licencia_vencimiento: params.licenciaVencimiento }
         : {}),
     }),
   });
