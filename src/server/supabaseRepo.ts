@@ -6639,36 +6639,6 @@ export async function updateAdminApplicationStatus(params: {
       ? parseProvisionalDeadlineIso(params.permisoProvisionalHasta)
       : null;
 
-  let finalReason = '';
-  if (params.status === 'RECHAZADO') {
-    finalReason =
-      params.reason || 'Documentos o validación de identidad rechazados por el administrador.';
-  } else if (isPendienteConPermiso) {
-    if (parsedProvisional) {
-      const formattedDeadline = formatProvisionalDateEs(parsedProvisional);
-      finalReason =
-        params.reason ||
-        `Permiso provisional para trabajar hasta ${formattedDeadline}.`;
-    } else {
-      finalReason = params.reason || '';
-    }
-  } else if (params.status === 'PENDIENTE_VERIFICACION' || isPendienteSinPermiso) {
-    if (parsedProvisional && !isPendienteSinPermiso) {
-      const formattedDeadline = formatProvisionalDateEs(parsedProvisional);
-      finalReason =
-        params.reason ||
-        (missingDocs.length > 0
-          ? `Permiso provisional hasta ${formattedDeadline} (Falta: ${missingDocs.map((d) => DOC_LABELS_ES[d]).join(', ')})`
-          : `Permiso provisional para trabajar hasta ${formattedDeadline}.`);
-    } else {
-      finalReason =
-        params.reason ||
-        (missingDocs.length > 0
-          ? `Pendiente por documentos: ${missingDocs.map((d) => DOC_LABELS_ES[d]).join(', ')}`
-          : 'Pendiente por completar o revisar documentos (sin permiso para trabajar).');
-    }
-  }
-
   const preservedPassengerStatus: PassengerAccountStatus =
     resolvePassengerStatus({
       passengerStatus: existing.estado_pasajero,
@@ -6683,18 +6653,45 @@ export async function updateAdminApplicationStatus(params: {
       : params.status === 'RECHAZADO'
       ? 'BLOQUEADO_CONDUCTOR'
       : 'PENDIENTE_DOCUMENTOS';
+  let includeUsuarioAliasCols = usuariosAliasColsSupported;
+
+  let dbAccountStatus: AccountStatus = params.status;
+  let dbEstadoDocumentos = String(params.status);
+  let dbEstadoVerificacion = String(params.status);
+  let computedEsConductor = existing.es_conductor || false;
+  let finalReason = params.reason || '';
+  let documentosRechazados: string[] = [];
+
+  if (params.status === 'APROBADO') {
+    dbAccountStatus = 'APROBADO';
+    dbEstadoDocumentos = 'APROBADO';
+    dbEstadoVerificacion = 'VERIFICADO';
+    computedEsConductor = true;
+    finalReason = '';
+    documentosRechazados = [];
+  } else if (params.status === 'PENDIENTE_CON_PERMISO') {
+    dbAccountStatus = 'PENDIENTE_CON_PERMISO';
+    dbEstadoDocumentos = 'PENDIENTE_CON_PERMISO';
+    dbEstadoVerificacion = 'PENDIENTE_CON_PERMISO';
+    computedEsConductor = true;
+    finalReason = '';
+  } else if (params.status === 'PENDIENTE_SIN_PERMISO') {
+    dbAccountStatus = 'PENDIENTE_SIN_PERMISO';
+    dbEstadoDocumentos = 'PENDIENTE_SIN_PERMISO';
+    dbEstadoVerificacion = 'PENDIENTE_SIN_PERMISO';
+  } else if (params.status === 'RECHAZADO') {
+    dbAccountStatus = 'RECHAZADO';
+    dbEstadoDocumentos = 'RECHAZADO';
+    dbEstadoVerificacion = 'RECHAZADO';
+    finalReason = params.reason || 'Documentos o identidad rechazados por el administrador.';
+  }
 
   provisionalPermissionFallbackMap.set(params.targetUid, parsedProvisional);
   actualizadoParaRevisionFallbackMap.set(params.targetUid, false);
   pendingReviewDocsFallbackMap.set(params.targetUid, []);
   driverWorkOverrideMap.set(params.targetUid, params.status);
 
-  const dbEstadoVerificacion =
-    params.status === 'APROBADO' ? 'VERIFICADO' : params.status;
-  let dbAccountStatus: AccountStatus = params.status;
-
   const baseUpdate = {
-    rejection_reason: finalReason,
     reviewed_by: params.reviewerEmail,
     reviewed_at: nowIso,
     updated_at: nowIso,
@@ -6705,19 +6702,23 @@ export async function updateAdminApplicationStatus(params: {
   let includeReviewFlagCol = true;
   let includePendingReviewCol = true;
   let includeSplitStatusCols = true;
-  let includeAdmissionCols = params.status === 'APROBADO' || isPendienteConPermiso;
-  let includeUsuarioAliasCols = usuariosAliasColsSupported;
-  const computedEsConductor = isPendienteConPermiso
-    ? true
-    : resolveEsConductorFlag(
-        { ...existing, estado_conductor: nextDriverStatus },
-        Boolean(existingVeh)
-      );
+  let includeRejectionCol = true;
+  let includeDocRechazadosCol = true;
+
   const attemptUserUpdate = async () => {
     const payload: Record<string, unknown> = {
       ...baseUpdate,
       account_status: dbAccountStatus,
+      estado_documentos: dbEstadoDocumentos,
+      estado_verificacion: dbEstadoVerificacion,
+      es_conductor: computedEsConductor,
     };
+    if (includeRejectionCol) {
+      payload.rejection_reason = finalReason;
+    }
+    if (includeDocRechazadosCol) {
+      payload.documentos_rechazados = documentosRechazados;
+    }
     if (includeDocCols) {
       payload.documentos_subidos = submittedDocs;
       payload.documentos_pendientes = missingDocs;
@@ -6734,14 +6735,6 @@ export async function updateAdminApplicationStatus(params: {
     if (includeSplitStatusCols) {
       payload.estado_pasajero = preservedPassengerStatus;
       payload.estado_conductor = nextDriverStatus;
-    }
-    if (includeAdmissionCols) {
-      payload.verificado_admin = true;
-      payload.estado_documentos = params.status === 'APROBADO' ? 'aprobado' : 'pendiente';
-    }
-    if (includeUsuarioAliasCols) {
-      payload.estado_verificacion = dbEstadoVerificacion;
-      payload.es_conductor = computedEsConductor;
     }
     return sb.from('usuarios').update(payload).eq('uid', params.targetUid).select(USUARIOS_CORE_COLS).single();
   };
@@ -6761,10 +6754,7 @@ export async function updateAdminApplicationStatus(params: {
       usuariosAliasColsSupported = false;
       handled = true;
     }
-    if (isMissingAdmissionColumnError(userUpdateRes.error) && includeAdmissionCols) {
-      includeAdmissionCols = false;
-      handled = true;
-    }
+
     if (isMissingSplitStatusColumnError(userUpdateRes.error) && includeSplitStatusCols) {
       includeSplitStatusCols = false;
       handled = true;
@@ -6783,6 +6773,10 @@ export async function updateAdminApplicationStatus(params: {
     }
     if (isMissingProvisionalColumnError(userUpdateRes.error) && includeProvCol) {
       includeProvCol = false;
+      handled = true;
+    }
+    if (isMissingColumnSelectError(userUpdateRes.error) && includeDocRechazadosCol) {
+      includeDocRechazadosCol = false;
       handled = true;
     }
     if (!handled) break;
