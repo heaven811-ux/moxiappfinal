@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS public.usuarios (
   phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
   document_number TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT 'Bogotá',
-  role TEXT NOT NULL DEFAULT 'passenger' CHECK (role IN ('passenger', 'driver', 'both', 'SUPER_ADMIN', 'ADMIN', 'SOPORTE')),
+  role TEXT NOT NULL DEFAULT 'passenger' CHECK (role IN ('passenger', 'driver', 'both', 'SUPER_ADMIN', 'ADMIN', 'SOPORTE', 'MODERADOR', 'COORDINADOR')),
   active_plate TEXT NOT NULL DEFAULT '',
   placa TEXT NOT NULL DEFAULT '',
   marca TEXT NOT NULL DEFAULT '',
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS public.usuarios (
   emergency_contact_name TEXT NOT NULL DEFAULT '',
   emergency_contact_phone TEXT NOT NULL DEFAULT '',
   account_status TEXT NOT NULL DEFAULT 'PENDIENTE_VERIFICACION'
-    CHECK (account_status IN ('PENDIENTE_VERIFICACION', 'APROBADO', 'RECHAZADO')),
+    CHECK (account_status IN ('PENDIENTE_VERIFICACION', 'PENDIENTE_CON_PERMISO', 'PENDIENTE_SIN_PERMISO', 'APROBADO', 'RECHAZADO')),
   estado_verificacion TEXT NOT NULL DEFAULT 'PENDIENTE_VERIFICACION',
   es_conductor BOOLEAN NOT NULL DEFAULT FALSE,
   permiso_provisional_hasta TIMESTAMPTZ,
@@ -94,7 +94,17 @@ BEGIN
   ALTER TABLE public.usuarios DROP CONSTRAINT IF EXISTS usuarios_role_check;
   ALTER TABLE public.usuarios
     ADD CONSTRAINT usuarios_role_check
-    CHECK (role IN ('passenger', 'driver', 'both', 'SUPER_ADMIN', 'ADMIN', 'SOPORTE'));
+    CHECK (role IN ('passenger', 'driver', 'both', 'SUPER_ADMIN', 'ADMIN', 'SOPORTE', 'MODERADOR', 'COORDINADOR'));
+EXCEPTION
+  WHEN others THEN NULL;
+END $$;
+
+DO $$
+BEGIN
+  ALTER TABLE public.usuarios DROP CONSTRAINT IF EXISTS usuarios_account_status_check;
+  ALTER TABLE public.usuarios
+    ADD CONSTRAINT usuarios_account_status_check
+    CHECK (account_status IN ('PENDIENTE_VERIFICACION', 'PENDIENTE_CON_PERMISO', 'PENDIENTE_SIN_PERMISO', 'APROBADO', 'RECHAZADO'));
 EXCEPTION
   WHEN others THEN NULL;
 END $$;

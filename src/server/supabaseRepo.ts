@@ -190,6 +190,14 @@ function isMissingUsuarioAliasColError(err: { message?: string; code?: string } 
   return msg.includes('estado_verificacion') || msg.includes('es_conductor');
 }
 
+function isAccountStatusCheckConstraintError(err: { message?: string; code?: string } | null): boolean {
+  if (!err) return false;
+  const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase();
+  return msg.includes('23514') || msg.includes('account_status') && msg.includes('check constraint');
+}
+
+const driverWorkOverrideMap = new Map<string, AccountStatus>();
+
 function isMissingUsuarioVehicleDateColError(
   err: { message?: string; code?: string } | null
 ): boolean {
@@ -1588,12 +1596,33 @@ export async function getUsuarioByUid(uid: string): Promise<UsuarioRow | null> {
   const resolvedPendingReview = resolvePendingReviewDocs(safeRow);
   const acctUpper = String(safeRow.account_status || '').trim().toUpperCase();
   const estVerUpper = String(safeRow.estado_verificacion || '').trim().toUpperCase();
+  const isRejected = acctUpper === 'RECHAZADO' || Boolean(safeRow.bloqueado || safeRow.is_blocked);
   const isApprovedOrVerified =
-    acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO';
-  if (isApprovedOrVerified) {
+    !isRejected &&
+    (acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO');
+  const isPendienteConPermiso =
+    !isRejected &&
+    !isApprovedOrVerified &&
+    (acctUpper === 'PENDIENTE_CON_PERMISO' || estVerUpper === 'PENDIENTE_CON_PERMISO');
+  const isPendienteSinPermiso =
+    !isRejected &&
+    !isApprovedOrVerified &&
+    !isPendienteConPermiso &&
+    (acctUpper === 'PENDIENTE_SIN_PERMISO' || estVerUpper === 'PENDIENTE_SIN_PERMISO');
+
+  if (isApprovedOrVerified || isPendienteConPermiso) {
     actualizadoParaRevisionFallbackMap.set(uid, false);
     pendingReviewDocsFallbackMap.set(uid, []);
   }
+  const normalizedAccountStatus: AccountStatus = isApprovedOrVerified
+    ? 'APROBADO'
+    : isPendienteConPermiso
+    ? 'PENDIENTE_CON_PERMISO'
+    : isPendienteSinPermiso
+    ? 'PENDIENTE_SIN_PERMISO'
+    : safeRow.account_status;
+  driverWorkOverrideMap.set(uid, normalizedAccountStatus);
+
   const normalizedRole = String(safeRow.role || '').trim().toLowerCase();
   const resolvedDriverState: DriverAccountStatus =
     isApprovedOrVerified && normalizedRole !== 'passenger'
@@ -1601,31 +1630,45 @@ export async function getUsuarioByUid(uid: string): Promise<UsuarioRow | null> {
       : safeRow.estado_conductor || 'PENDIENTE_DOCUMENTOS';
   return {
     ...safeRow,
-    account_status: isApprovedOrVerified ? 'APROBADO' : safeRow.account_status,
+    account_status: normalizedAccountStatus,
     estado_verificacion:
       estVerUpper === 'VERIFICADO'
         ? 'VERIFICADO'
         : isApprovedOrVerified
         ? 'APROBADO'
+        : isPendienteConPermiso
+        ? 'PENDIENTE_CON_PERMISO'
+        : isPendienteSinPermiso
+        ? 'PENDIENTE_SIN_PERMISO'
         : safeRow.estado_verificacion || safeRow.account_status,
+    verificado_admin:
+      isApprovedOrVerified || isPendienteConPermiso
+        ? safeRow.verificado_admin === false
+          ? true
+          : safeRow.verificado_admin ?? true
+        : safeRow.verificado_admin ?? null,
     estado_conductor: resolvedDriverState,
-    es_conductor: resolveEsConductorFlag({
-      ...safeRow,
-      estado_conductor: resolvedDriverState,
-    }),
+    es_conductor:
+      isPendienteConPermiso ||
+      resolveEsConductorFlag({
+        ...safeRow,
+        estado_conductor: resolvedDriverState,
+      }),
     cedula_frente_path: safeRow.cedula_frente_path || extraPaths?.cedulaFrentePath || '',
     selfie_con_cedula_path: safeRow.selfie_con_cedula_path || extraPaths?.selfieWithIdPath || '',
     plate_photo_path: safeRow.plate_photo_path || extraPaths?.platePhotoPath || '',
-    documentos_en_revision: isApprovedOrVerified ? [] : resolvedPendingReview,
-    actualizado_para_revision: isApprovedOrVerified
-      ? false
-      : Boolean(
-          safeRow.actualizado_para_revision ||
-            actualizadoParaRevisionFallbackMap.get(uid) ||
-            resolvedPendingReview.length > 0 ||
-            (safeRow.rejection_reason || '').includes('Actualizado - Listo para revisión') ||
-            (safeRow.rejection_reason || '').includes('Cambio en revisión por el administrador')
-        ),
+    documentos_en_revision:
+      isApprovedOrVerified || isPendienteConPermiso ? [] : resolvedPendingReview,
+    actualizado_para_revision:
+      isApprovedOrVerified || isPendienteConPermiso
+        ? false
+        : Boolean(
+            safeRow.actualizado_para_revision ||
+              actualizadoParaRevisionFallbackMap.get(uid) ||
+              resolvedPendingReview.length > 0 ||
+              (safeRow.rejection_reason || '').includes('Actualizado - Listo para revisión') ||
+              (safeRow.rejection_reason || '').includes('Cambio en revisión por el administrador')
+          ),
     permiso_provisional_hasta: isApprovedOrVerified
       ? null
       : resolveUsuarioProvisionalUntil(safeRow),
@@ -2055,7 +2098,11 @@ function enrichVehiculoRow(
       ? cutoffCop
       : officialTariffMemoryCache?.wompiCutoffCop ?? DEFAULT_OFFICIAL_TARIFF.wompiCutoffCop;
   const effectiveBlocked = isGrossBlockedByCutoff(Number(row.unsettled_gross ?? 0), resolvedCutoff);
-  const workAllowed = canDriverWork(row.verification_status, provisionalUntil) && !effectiveBlocked;
+  const effectiveVerification =
+    row.verification_status === 'RECHAZADO'
+      ? 'RECHAZADO'
+      : driverWorkOverrideMap.get(row.driver_uid) || row.verification_status;
+  const workAllowed = canDriverWork(effectiveVerification, provisionalUntil) && !effectiveBlocked;
 
   let serviceStatus: DriverServiceStatus;
   if (isInActiveRide || rt?.serviceStatus === 'OCUPADO_EN_VIAJE') {
@@ -2770,6 +2817,42 @@ export async function listAvailableVehiculos(
   throwIfError(availRes.error, 'vehiculos.listAvailable');
 
   const rawRows = (availRes.data as unknown as VehiculoRow[]) || [];
+  const driverUids = Array.from(new Set(rawRows.map((r) => r.driver_uid).filter(Boolean)));
+  const driverByUid = new Map<
+    string,
+    {
+      account_status?: string | null;
+      estado_verificacion?: string | null;
+      permiso_provisional_hasta?: string | null;
+      bloqueado?: boolean | null;
+      is_blocked?: boolean | null;
+    }
+  >();
+  if (driverUids.length > 0) {
+    let driverUsersRes: any = await sb
+      .from('usuarios')
+      .select('uid, account_status, estado_verificacion, permiso_provisional_hasta, bloqueado, is_blocked')
+      .in('uid', driverUids);
+    if (driverUsersRes.error && isMissingColumnSelectError(driverUsersRes.error)) {
+      driverUsersRes = await sb
+        .from('usuarios')
+        .select('uid, account_status')
+        .in('uid', driverUids);
+    }
+    if (!driverUsersRes.error && Array.isArray(driverUsersRes.data)) {
+      for (const du of driverUsersRes.data as Array<{
+        uid: string;
+        account_status?: string | null;
+        estado_verificacion?: string | null;
+        permiso_provisional_hasta?: string | null;
+        bloqueado?: boolean | null;
+        is_blocked?: boolean | null;
+      }>) {
+        driverByUid.set(du.uid, du);
+      }
+    }
+  }
+
   const expiredPlates: string[] = [];
   const rows = rawRows
     .filter((row) => {
@@ -2777,9 +2860,24 @@ export async function listAvailableVehiculos(
       if (isGrossBlockedByCutoff(Number(row.unsettled_gross ?? 0), officialTariff.wompiCutoffCop)) {
         return false;
       }
-      const provisionalUntil = resolveVehiculoProvisionalUntil(row);
-      if (!canDriverWork(row.verification_status, provisionalUntil)) {
-        if (isProvisionalPermissionExpired(row.verification_status, provisionalUntil)) {
+      const driverUser = driverByUid.get(row.driver_uid);
+      if (driverUser?.bloqueado || driverUser?.is_blocked) return false;
+      const acctUpper = String(driverUser?.account_status || '').trim().toUpperCase();
+      const estVerUpper = String(driverUser?.estado_verificacion || '').trim().toUpperCase();
+      if (acctUpper === 'RECHAZADO' || row.verification_status === 'RECHAZADO') return false;
+      const effectiveStatus: AccountStatus =
+        acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO'
+          ? 'APROBADO'
+          : acctUpper === 'PENDIENTE_CON_PERMISO' || estVerUpper === 'PENDIENTE_CON_PERMISO'
+          ? 'PENDIENTE_CON_PERMISO'
+          : acctUpper === 'PENDIENTE_SIN_PERMISO' || estVerUpper === 'PENDIENTE_SIN_PERMISO'
+          ? 'PENDIENTE_SIN_PERMISO'
+          : driverWorkOverrideMap.get(row.driver_uid) || row.verification_status;
+      driverWorkOverrideMap.set(row.driver_uid, effectiveStatus);
+      const provisionalUntil =
+        driverUser?.permiso_provisional_hasta ?? resolveVehiculoProvisionalUntil(row);
+      if (!canDriverWork(effectiveStatus, provisionalUntil)) {
+        if (isProvisionalPermissionExpired(effectiveStatus, provisionalUntil)) {
           expiredPlates.push(row.plate);
         }
         return false;
@@ -2922,10 +3020,21 @@ export async function setVehiculoAvailability(
   const estVerUpper = String(driverUser?.estado_verificacion || '').trim().toUpperCase();
   const isApprovedOrVerifiedUser =
     acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO';
+  const isPendienteConPermisoUser =
+    !isApprovedOrVerifiedUser &&
+    (acctUpper === 'PENDIENTE_CON_PERMISO' || estVerUpper === 'PENDIENTE_CON_PERMISO');
+  const isPendienteSinPermisoUser =
+    !isApprovedOrVerifiedUser &&
+    !isPendienteConPermisoUser &&
+    (acctUpper === 'PENDIENTE_SIN_PERMISO' || estVerUpper === 'PENDIENTE_SIN_PERMISO');
   const effectiveStatus: AccountStatus = isApprovedOrVerifiedUser
     ? 'APROBADO'
     : driverUser?.account_status === 'RECHAZADO' || existing.verification_status === 'RECHAZADO'
     ? 'RECHAZADO'
+    : isPendienteConPermisoUser
+    ? 'PENDIENTE_CON_PERMISO'
+    : isPendienteSinPermisoUser
+    ? 'PENDIENTE_SIN_PERMISO'
     : driverUser?.account_status ?? existing.verification_status;
   const driverSplitStatus = resolveDriverStatus({
     driverStatus: driverUser?.estado_conductor,
@@ -2955,8 +3064,16 @@ export async function setVehiculoAvailability(
         'Tu permiso de Conductor está bloqueado por el Administrador. Tu modo Pasajero sigue activo si deseas pedir viajes.'
       );
     }
-    if (!canDriverWorkWithSplitStatus(driverSplitStatus, provisionalUntil)) {
-      if (isProvisionalPermissionExpired('PENDIENTE_VERIFICACION', provisionalUntil)) {
+    if (
+      !canDriverWorkWithSplitStatus(
+        driverSplitStatus,
+        provisionalUntil,
+        undefined,
+        effectiveStatus,
+        driverUser?.estado_verificacion
+      )
+    ) {
+      if (isProvisionalPermissionExpired(effectiveStatus, provisionalUntil)) {
         const formatted = formatProvisionalDateEs(provisionalUntil);
         throw new Error(
           `Tu permiso provisional de conductor venció${formatted ? ` el ${formatted}` : ''}. Sube tus documentos pendientes para poder conectarte.`
@@ -3228,37 +3345,55 @@ export function buildKycApplicationView(
     platePhotoPath: isPassengerOnly ? '' : u.plate_photo_path,
     existingSubmitted: Array.isArray(u.documentos_subidos) ? u.documentos_subidos : undefined,
   });
+  const acctUpper = String(u.account_status || '').trim().toUpperCase();
+  const estVerUpper = String(u.estado_verificacion || '').trim().toUpperCase();
+  const isBlockedOrRejected = Boolean(u.bloqueado || u.is_blocked) || acctUpper === 'RECHAZADO';
   const isApprovedOrVerifiedInDb =
-    !Boolean(u.bloqueado || u.is_blocked) &&
-    String(u.account_status || '').trim().toUpperCase() !== 'RECHAZADO' &&
-    (String(u.account_status || '').trim().toUpperCase() === 'APROBADO' ||
-      ['VERIFICADO', 'APROBADO'].includes(
-        String(u.estado_verificacion || '').trim().toUpperCase()
-      ));
+    !isBlockedOrRejected &&
+    (acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO');
+  const isPendienteConPermisoInDb =
+    !isBlockedOrRejected &&
+    !isApprovedOrVerifiedInDb &&
+    (acctUpper === 'PENDIENTE_CON_PERMISO' || estVerUpper === 'PENDIENTE_CON_PERMISO');
+  const isPendienteSinPermisoInDb =
+    !isBlockedOrRejected &&
+    !isApprovedOrVerifiedInDb &&
+    !isPendienteConPermisoInDb &&
+    (acctUpper === 'PENDIENTE_SIN_PERMISO' || estVerUpper === 'PENDIENTE_SIN_PERMISO');
 
   const provisionalUntil = isApprovedOrVerifiedInDb
     ? null
     : resolveUsuarioProvisionalUntil(u) || (effectiveVeh ? resolveVehiculoProvisionalUntil(effectiveVeh) : null) || null;
-  const pendingReviewDocs = isApprovedOrVerifiedInDb ? [] : resolvePendingReviewDocs(u);
-  const actualizadoParaRevision = isApprovedOrVerifiedInDb
-    ? false
-    : Boolean(
-        u.actualizado_para_revision ||
-          actualizadoParaRevisionFallbackMap.get(u.uid) ||
-          pendingReviewDocs.length > 0 ||
-          (u.rejection_reason || '').includes('Actualizado - Listo para revisión') ||
-          (u.rejection_reason || '').includes('Cambio en revisión por el administrador')
-      );
+  const pendingReviewDocs =
+    isApprovedOrVerifiedInDb || isPendienteConPermisoInDb ? [] : resolvePendingReviewDocs(u);
+  const actualizadoParaRevision =
+    isApprovedOrVerifiedInDb || isPendienteConPermisoInDb
+      ? false
+      : Boolean(
+          u.actualizado_para_revision ||
+            actualizadoParaRevisionFallbackMap.get(u.uid) ||
+            pendingReviewDocs.length > 0 ||
+            (u.rejection_reason || '').includes('Actualizado - Listo para revisión') ||
+            (u.rejection_reason || '').includes('Cambio en revisión por el administrador')
+        );
   const rawUpperRole = String(u.role || '').trim().toUpperCase();
   const fallbackAuthority: 'SUPER_ADMIN' | 'ADMIN' | 'SOPORTE' | 'USER' =
     rawUpperRole === 'SUPER_ADMIN'
       ? 'SUPER_ADMIN'
       : rawUpperRole === 'ADMIN'
       ? 'ADMIN'
-      : rawUpperRole === 'SOPORTE'
+      : rawUpperRole === 'SOPORTE' || rawUpperRole === 'MODERADOR' || rawUpperRole === 'COORDINADOR'
       ? 'SOPORTE'
       : 'USER';
   const authorityRole = resolvedAuthorityRole || fallbackAuthority;
+
+  const normalizedAccountStatus: AccountStatus = isApprovedOrVerifiedInDb
+    ? 'APROBADO'
+    : isPendienteConPermisoInDb
+    ? 'PENDIENTE_CON_PERMISO'
+    : isPendienteSinPermisoInDb
+    ? 'PENDIENTE_SIN_PERMISO'
+    : u.account_status;
 
   const normalizedUsuarioForSync: UsuarioRow = isApprovedOrVerifiedInDb
     ? {
@@ -3269,7 +3404,13 @@ export function buildKycApplicationView(
         documentos_en_revision: [],
         permiso_provisional_hasta: null,
       }
-    : u;
+    : {
+        ...u,
+        account_status: normalizedAccountStatus,
+        ...(isPendienteConPermisoInDb
+          ? { actualizado_para_revision: false, documentos_en_revision: [] }
+          : {}),
+      };
   const withSplit = attachSplitStatusSync(normalizedUsuarioForSync);
   const licenseFb = effectiveVeh?.plate ? vehiculoDossierMetaFallbackMap.get(effectiveVeh.plate) : undefined;
 
@@ -3365,10 +3506,21 @@ export function buildKycApplicationView(
     estado_verificacion:
       isApprovedOrVerifiedInDb
         ? u.estado_verificacion || 'VERIFICADO'
+        : isPendienteConPermisoInDb
+        ? 'PENDIENTE_CON_PERMISO'
+        : isPendienteSinPermisoInDb
+        ? 'PENDIENTE_SIN_PERMISO'
         : u.estado_verificacion || u.account_status,
-    es_conductor: resolveEsConductorFlag(u, vehListSource.length > 0),
+    es_conductor:
+      isPendienteConPermisoInDb || resolveEsConductorFlag(u, vehListSource.length > 0),
     verificado_admin:
-      u.verificado_admin === true ? true : u.verificado_admin === false ? false : null,
+      u.verificado_admin === true
+        ? true
+        : isApprovedOrVerifiedInDb || isPendienteConPermisoInDb
+        ? true
+        : u.verificado_admin === false
+        ? false
+        : null,
     estado_documentos: u.estado_documentos ?? null,
     estado_pasajero: withSplit.estado_pasajero,
     estado_conductor: withSplit.estado_conductor,
@@ -3479,10 +3631,13 @@ export async function saveRegistrationOrSync(params: {
   const isPrivilegedRole =
     roleUpperForVeh === 'SUPER_ADMIN' ||
     roleUpperForVeh === 'ADMIN' ||
-    roleUpperForVeh === 'SOPORTE';
+    roleUpperForVeh === 'SOPORTE' ||
+    roleUpperForVeh === 'MODERADOR' ||
+    roleUpperForVeh === 'COORDINADOR';
   const isDriverRole =
     params.role === 'driver' ||
     params.role === 'both' ||
+    Boolean(existingUser?.es_conductor) ||
     (isPrivilegedRole && Boolean(params.plate || existingVeh || existingUser?.active_plate));
 
   // Ensure plate isn't already owned by a different driver, and avoid inheriting vehicle-specific docs from a different plate
@@ -3581,11 +3736,29 @@ export async function saveRegistrationOrSync(params: {
       })
     : 'PENDIENTE_DOCUMENTOS';
 
+  const existingAcctUpper = String(existingUser?.account_status || '').trim().toUpperCase();
+  const existingEstVerUpper = String(existingUser?.estado_verificacion || '').trim().toUpperCase();
+  const existingAlreadyApproved =
+    !Boolean(existingUser?.bloqueado || existingUser?.is_blocked) &&
+    existingAcctUpper !== 'RECHAZADO' &&
+    (existingAcctUpper === 'APROBADO' ||
+      existingEstVerUpper === 'VERIFICADO' ||
+      existingEstVerUpper === 'APROBADO');
+  const existingHasProvisionalPermit =
+    !Boolean(existingUser?.bloqueado || existingUser?.is_blocked) &&
+    existingAcctUpper !== 'RECHAZADO' &&
+    (existingAcctUpper === 'PENDIENTE_CON_PERMISO' ||
+      existingEstVerUpper === 'PENDIENTE_CON_PERMISO');
+
   let nextDriverStatus: DriverAccountStatus;
   if (!existingUser && params.initialAccountStatus === 'APROBADO' && isDriverRole) {
     nextDriverStatus = 'APROBADO';
   } else if (params.forceInitialSubmit || !existingUser) {
     nextDriverStatus = 'PENDIENTE_DOCUMENTOS';
+  } else if (existingHasProvisionalPermit) {
+    nextDriverStatus = 'PENDIENTE_DOCUMENTOS';
+  } else if (existingAlreadyApproved && !isExistingUserPhotoUpdate) {
+    nextDriverStatus = 'APROBADO';
   } else if (
     (existingUser.role === 'passenger' && isDriverRole) ||
     existingDriverStatus === 'BLOQUEADO_CONDUCTOR' ||
@@ -3601,6 +3774,10 @@ export async function saveRegistrationOrSync(params: {
     nextStatus = params.initialAccountStatus;
   } else if (params.forceInitialSubmit || !existingUser) {
     nextStatus = params.initialAccountStatus || 'PENDIENTE_VERIFICACION';
+  } else if (existingHasProvisionalPermit) {
+    nextStatus = 'PENDIENTE_CON_PERMISO';
+  } else if (existingAlreadyApproved && !isExistingUserPhotoUpdate) {
+    nextStatus = 'APROBADO';
   } else if (
     (existingUser.role === 'passenger' && isDriverRole) ||
     existingUser.account_status === 'RECHAZADO' ||
@@ -3611,12 +3788,15 @@ export async function saveRegistrationOrSync(params: {
     nextStatus = existingUser.account_status;
   }
 
-  const shouldFlagUpdatedForReview = isExistingUserPhotoUpdate;
+  const shouldFlagUpdatedForReview =
+    isExistingUserPhotoUpdate && !existingHasProvisionalPermit;
   const previousPendingReview = existingUser ? resolvePendingReviewDocs(existingUser) : [];
   const nextPendingReviewDocs: KycDocType[] = shouldFlagUpdatedForReview
     ? ALL_KYC_DOC_TYPES.filter(
         (d) => previousPendingReview.includes(d) || uploadedDocTypes.includes(d)
       )
+    : existingHasProvisionalPermit
+    ? []
     : previousPendingReview;
   pendingReviewDocsFallbackMap.set(params.uid, nextPendingReviewDocs);
 
@@ -3644,12 +3824,15 @@ export async function saveRegistrationOrSync(params: {
   const wasPreviouslyApprovedOrRejected =
     existingUser?.account_status === 'APROBADO' || existingUser?.account_status === 'RECHAZADO';
   const nextProvisionalUntil =
-    nextStatus === 'PENDIENTE_VERIFICACION' && !wasPreviouslyApprovedOrRejected
+    (nextStatus === 'PENDIENTE_VERIFICACION' || nextStatus === 'PENDIENTE_CON_PERMISO') &&
+    !wasPreviouslyApprovedOrRejected
       ? existingUser?.permiso_provisional_hasta || existingVeh?.permiso_provisional_hasta || null
       : null;
 
   const nextActualizadoParaRevision = shouldFlagUpdatedForReview
     ? true
+    : existingHasProvisionalPermit
+    ? false
     : Boolean(existingUser?.actualizado_para_revision);
   actualizadoParaRevisionFallbackMap.set(params.uid, nextActualizadoParaRevision);
 
@@ -3657,7 +3840,9 @@ export async function saveRegistrationOrSync(params: {
   const preservedRole: UserRole =
     existingUpperRole === 'SUPER_ADMIN' ||
     existingUpperRole === 'ADMIN' ||
-    existingUpperRole === 'SOPORTE'
+    existingUpperRole === 'SOPORTE' ||
+    existingUpperRole === 'MODERADOR' ||
+    existingUpperRole === 'COORDINADOR'
       ? (existingUpperRole as UserRole)
       : params.role;
 
@@ -6253,7 +6438,11 @@ export async function listAdminApplications(params: {
 
   const counts = {
     all: allViews.length,
-    pending: allViews.filter((a) => a.account_status === 'PENDIENTE_VERIFICACION').length,
+    pending: allViews.filter(
+      (a) =>
+        a.account_status === 'PENDIENTE_VERIFICACION' ||
+        a.account_status === 'PENDIENTE_SIN_PERMISO'
+    ).length,
     pendingProvisional: allViews.filter((a) =>
       hasActiveProvisionalPermission(a.account_status, a.permiso_provisional_hasta)
     ).length,
@@ -6263,7 +6452,12 @@ export async function listAdminApplications(params: {
   };
 
   let filtered = allViews.filter((app) => {
-    if (params.filter === 'pending') return app.account_status === 'PENDIENTE_VERIFICACION';
+    if (params.filter === 'pending') {
+      return (
+        app.account_status === 'PENDIENTE_VERIFICACION' ||
+        app.account_status === 'PENDIENTE_SIN_PERMISO'
+      );
+    }
     if (params.filter === 'pending_provisional') {
       return hasActiveProvisionalPermission(app.account_status, app.permiso_provisional_hasta);
     }
@@ -6392,7 +6586,8 @@ export async function listDirectUsuariosDirectory() {
     !isBloqueado(u) && hasActiveProvisionalPermission(u.account_status, u.permiso_provisional_hasta);
   const isPendiente = (u: (typeof users)[number]) =>
     !isBloqueado(u) &&
-    u.account_status === 'PENDIENTE_VERIFICACION' &&
+    (u.account_status === 'PENDIENTE_VERIFICACION' ||
+      u.account_status === 'PENDIENTE_SIN_PERMISO') &&
     !hasActiveProvisionalPermission(u.account_status, u.permiso_provisional_hasta);
   const isAprobado = (u: (typeof users)[number]) =>
     !isBloqueado(u) && u.account_status === 'APROBADO';
@@ -6437,8 +6632,10 @@ export async function updateAdminApplicationStatus(params: {
   );
 
   const nowIso = new Date().toISOString();
+  const isPendienteConPermiso = params.status === 'PENDIENTE_CON_PERMISO';
+  const isPendienteSinPermiso = params.status === 'PENDIENTE_SIN_PERMISO';
   const parsedProvisional =
-    params.status === 'PENDIENTE_VERIFICACION'
+    params.status === 'PENDIENTE_VERIFICACION' || isPendienteConPermiso
       ? parseProvisionalDeadlineIso(params.permisoProvisionalHasta)
       : null;
 
@@ -6446,8 +6643,17 @@ export async function updateAdminApplicationStatus(params: {
   if (params.status === 'RECHAZADO') {
     finalReason =
       params.reason || 'Documentos o validación de identidad rechazados por el administrador.';
-  } else if (params.status === 'PENDIENTE_VERIFICACION') {
+  } else if (isPendienteConPermiso) {
     if (parsedProvisional) {
+      const formattedDeadline = formatProvisionalDateEs(parsedProvisional);
+      finalReason =
+        params.reason ||
+        `Permiso provisional para trabajar hasta ${formattedDeadline}.`;
+    } else {
+      finalReason = params.reason || '';
+    }
+  } else if (params.status === 'PENDIENTE_VERIFICACION' || isPendienteSinPermiso) {
+    if (parsedProvisional && !isPendienteSinPermiso) {
       const formattedDeadline = formatProvisionalDateEs(parsedProvisional);
       finalReason =
         params.reason ||
@@ -6459,7 +6665,7 @@ export async function updateAdminApplicationStatus(params: {
         params.reason ||
         (missingDocs.length > 0
           ? `Pendiente por documentos: ${missingDocs.map((d) => DOC_LABELS_ES[d]).join(', ')}`
-          : 'Pendiente por completar o revisar documentos (sin permiso provisional).');
+          : 'Pendiente por completar o revisar documentos (sin permiso para trabajar).');
     }
   }
 
@@ -6481,9 +6687,13 @@ export async function updateAdminApplicationStatus(params: {
   provisionalPermissionFallbackMap.set(params.targetUid, parsedProvisional);
   actualizadoParaRevisionFallbackMap.set(params.targetUid, false);
   pendingReviewDocsFallbackMap.set(params.targetUid, []);
+  driverWorkOverrideMap.set(params.targetUid, params.status);
+
+  const dbEstadoVerificacion =
+    params.status === 'APROBADO' ? 'VERIFICADO' : params.status;
+  let dbAccountStatus: AccountStatus = params.status;
 
   const baseUpdate = {
-    account_status: params.status,
     rejection_reason: finalReason,
     reviewed_by: params.reviewerEmail,
     reviewed_at: nowIso,
@@ -6495,14 +6705,19 @@ export async function updateAdminApplicationStatus(params: {
   let includeReviewFlagCol = true;
   let includePendingReviewCol = true;
   let includeSplitStatusCols = true;
-  let includeAdmissionCols = params.status === 'APROBADO';
+  let includeAdmissionCols = params.status === 'APROBADO' || isPendienteConPermiso;
   let includeUsuarioAliasCols = usuariosAliasColsSupported;
-  const computedEsConductor = resolveEsConductorFlag(
-    { ...existing, estado_conductor: nextDriverStatus },
-    Boolean(existingVeh)
-  );
+  const computedEsConductor = isPendienteConPermiso
+    ? true
+    : resolveEsConductorFlag(
+        { ...existing, estado_conductor: nextDriverStatus },
+        Boolean(existingVeh)
+      );
   const attemptUserUpdate = async () => {
-    const payload: Record<string, unknown> = { ...baseUpdate };
+    const payload: Record<string, unknown> = {
+      ...baseUpdate,
+      account_status: dbAccountStatus,
+    };
     if (includeDocCols) {
       payload.documentos_subidos = submittedDocs;
       payload.documentos_pendientes = missingDocs;
@@ -6522,18 +6737,25 @@ export async function updateAdminApplicationStatus(params: {
     }
     if (includeAdmissionCols) {
       payload.verificado_admin = true;
-      payload.estado_documentos = 'aprobado';
+      payload.estado_documentos = params.status === 'APROBADO' ? 'aprobado' : 'pendiente';
     }
     if (includeUsuarioAliasCols) {
-      payload.estado_verificacion = params.status;
+      payload.estado_verificacion = dbEstadoVerificacion;
       payload.es_conductor = computedEsConductor;
     }
     return sb.from('usuarios').update(payload).eq('uid', params.targetUid).select(USUARIOS_CORE_COLS).single();
   };
 
   let userUpdateRes = await attemptUserUpdate();
-  for (let retry = 0; retry < 7 && userUpdateRes.error; retry += 1) {
+  for (let retry = 0; retry < 8 && userUpdateRes.error; retry += 1) {
     let handled = false;
+    if (
+      isAccountStatusCheckConstraintError(userUpdateRes.error) &&
+      (dbAccountStatus === 'PENDIENTE_CON_PERMISO' || dbAccountStatus === 'PENDIENTE_SIN_PERMISO')
+    ) {
+      dbAccountStatus = 'PENDIENTE_VERIFICACION';
+      handled = true;
+    }
     if (isMissingUsuarioAliasColError(userUpdateRes.error) && includeUsuarioAliasCols) {
       includeUsuarioAliasCols = false;
       usuariosAliasColsSupported = false;
@@ -6570,8 +6792,14 @@ export async function updateAdminApplicationStatus(params: {
   await saveSplitStatusFallback(params.targetUid, preservedPassengerStatus, nextDriverStatus);
 
   const allowWorkAfterUpdate = canDriverWork(params.status, parsedProvisional);
+  const vehVerificationStatus =
+    params.status === 'APROBADO'
+      ? 'APROBADO'
+      : params.status === 'RECHAZADO'
+      ? 'RECHAZADO'
+      : 'PENDIENTE_VERIFICACION';
   const vehUpdate: Record<string, unknown> = {
-    verification_status: params.status,
+    verification_status: vehVerificationStatus,
     updated_at: nowIso,
   };
   if (!allowWorkAfterUpdate) {
@@ -6621,8 +6849,10 @@ export async function updateAdminApplicationStatus(params: {
 
   const savedUserRow: UsuarioRow = {
     ...(userUpdateRes.data as UsuarioRow),
-    estado_verificacion: params.status,
+    account_status: params.status,
+    estado_verificacion: dbEstadoVerificacion,
     es_conductor: computedEsConductor,
+    ...(params.status === 'APROBADO' || isPendienteConPermiso ? { verificado_admin: true } : {}),
     estado_pasajero: preservedPassengerStatus,
     estado_conductor: nextDriverStatus,
     actualizado_para_revision: false,
@@ -8047,7 +8277,13 @@ export async function startViajeByPlate(params: {
   if (
     !plateDoc ||
     !driverUser ||
-    !canDriverWorkWithSplitStatus(driverSplitStatus, provisionalUntil)
+    !canDriverWorkWithSplitStatus(
+      driverSplitStatus,
+      provisionalUntil,
+      undefined,
+      driverUser.account_status,
+      driverUser.estado_verificacion
+    )
   ) {
     const err = new Error('Esta moto no está registrada o no está verificada en Moxi');
     (err as Error & { statusCode?: number }).statusCode = !plateDoc ? 404 : 403;
@@ -8321,7 +8557,13 @@ export async function requestMapRide(params: {
       });
   if (
     !driverUser ||
-    !canDriverWorkWithSplitStatus(chosenDriverStatus, chosenProvisionalUntil) ||
+    !canDriverWorkWithSplitStatus(
+      chosenDriverStatus,
+      chosenProvisionalUntil,
+      undefined,
+      driverUser.account_status,
+      driverUser.estado_verificacion
+    ) ||
     chosen.is_blocked
   ) {
     const err = new Error('El conductor seleccionado dejó de estar disponible. Intenta nuevamente.');
@@ -11624,7 +11866,7 @@ export function resolveAuthorityRoleSync(
     return 'SUPER_ADMIN';
   }
   if (upper === 'ADMIN') return 'ADMIN';
-  if (upper === 'SOPORTE') return 'SOPORTE';
+  if (upper === 'SOPORTE' || upper === 'MODERADOR' || upper === 'COORDINADOR') return 'SOPORTE';
   return 'USER';
 }
 
@@ -11654,7 +11896,7 @@ export async function getAuthorityConfigSnapshot(): Promise<AuthorityConfigSnaps
   const { data: teamRows, error } = await sb
     .from('usuarios')
     .select('uid, email, phone, phone_verified, role, created_at')
-    .in('role', ['SUPER_ADMIN', 'ADMIN', 'SOPORTE'])
+    .in('role', ['SUPER_ADMIN', 'ADMIN', 'SOPORTE', 'MODERADOR', 'COORDINADOR'])
     .order('created_at', { ascending: true });
 
   const rows = !error && Array.isArray(teamRows)
@@ -11791,8 +12033,8 @@ export async function assertActorCanManageTarget(params: {
     }
   }
 
-  // 2. ADMIN accounts can ONLY be managed/edited/revoked/created by SUPER_ADMIN
-  if (targetAuthority === 'ADMIN' && actorAuthority !== 'SUPER_ADMIN') {
+  // 2. ADMIN accounts can ONLY be promoted/revoked/edited/blocked by SUPER_ADMIN (non-blocking operational status can be updated)
+  if (targetAuthority === 'ADMIN' && actorAuthority !== 'SUPER_ADMIN' && params.action !== 'status') {
     const err = new Error(
       'Acceso denegado: un ADMIN o SOPORTE no puede editar, bloquear, cambiar el rol ni eliminar a otro Administrador (ADMIN). Exclusivo del SUPER_ADMIN.'
     );
@@ -11800,15 +12042,21 @@ export async function assertActorCanManageTarget(params: {
     throw err;
   }
 
-  // 3. SOPORTE users cannot manage other SOPORTE users or access promote/revoke
+  // 3. Moderators (SOPORTE / MODERADOR / COORDINADOR) cannot promote/revoke team roles or block other moderators,
+  //    but CAN approve or manage operational status ('status' / 'kyc') of users and drivers.
   if (actorAuthority === 'SOPORTE') {
     if (params.action === 'promote' || params.action === 'revoke') {
-      const err = new Error('Acceso denegado: los moderadores SOPORTE no pueden gestionar roles del equipo.');
+      const err = new Error('Acceso denegado: los moderadores no pueden gestionar roles del equipo.');
       (err as Error & { statusCode?: number }).statusCode = 403;
       throw err;
     }
-    if (targetAuthority === 'SOPORTE' && params.actorUid !== params.targetUid) {
-      const err = new Error('Acceso denegado: un moderador SOPORTE no puede modificar a otro moderador.');
+    if (
+      targetAuthority === 'SOPORTE' &&
+      params.actorUid !== params.targetUid &&
+      params.action !== 'status' &&
+      params.action !== 'kyc'
+    ) {
+      const err = new Error('Acceso denegado: un moderador no puede bloquear o editar a otro moderador.');
       (err as Error & { statusCode?: number }).statusCode = 403;
       throw err;
     }

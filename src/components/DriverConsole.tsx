@@ -507,11 +507,31 @@ export function DriverConsole({
     ? (userProfile.missingDocs || []).filter((d) => DRIVER_KYC_DOC_ORDER.includes(d))
     : DRIVER_KYC_DOC_ORDER.filter((docType) => !photos[docType]);
 
+  const acctUpper = String(userProfile.accountStatus || '').trim().toUpperCase();
+  const estVerUpper = String(userProfile.estadoVerificacion || '').trim().toUpperCase();
+
+  const isDriverBlockedInSupabase =
+    Boolean(userProfile.bloqueado || userProfile.isBlocked) ||
+    driverPlate?.verificationStatus === 'RECHAZADO' ||
+    acctUpper === 'RECHAZADO' ||
+    String(userProfile.driverStatus || '').trim().toUpperCase() === 'BLOQUEADO_CONDUCTOR';
+
+  const isApprovedOrVerifiedInSupabase =
+    !isDriverBlockedInSupabase && approvedOrVerifiedInProfile;
+
+  const hasProvisionalWorkPermit =
+    !isDriverBlockedInSupabase &&
+    !isApprovedOrVerifiedInSupabase &&
+    (acctUpper === 'PENDIENTE_CON_PERMISO' || estVerUpper === 'PENDIENTE_CON_PERMISO');
+
   const hasSubmittedVehicle = Boolean(
     driverPlate ||
       normalizePlate(userProfile.activePlate || '') ||
       userProfile.role === 'driver' ||
       userProfile.role === 'both' ||
+      userProfile.esConductor ||
+      isApprovedOrVerifiedInSupabase ||
+      hasProvisionalWorkPermit ||
       photos.plate_photo ||
       photos.vehicle_photo ||
       photos.driver_license ||
@@ -520,15 +540,6 @@ export function DriverConsole({
         ['plate_photo', 'vehicle_photo', 'driver_license', 'property_card'].includes(d)
       )
   );
-
-  const isDriverBlockedInSupabase =
-    Boolean(userProfile.bloqueado || userProfile.isBlocked) ||
-    driverPlate?.verificationStatus === 'RECHAZADO' ||
-    String(userProfile.accountStatus || '').trim().toUpperCase() === 'RECHAZADO' ||
-    String(userProfile.driverStatus || '').trim().toUpperCase() === 'BLOQUEADO_CONDUCTOR';
-
-  const isApprovedOrVerifiedInSupabase =
-    !isDriverBlockedInSupabase && approvedOrVerifiedInProfile;
 
   const effectiveDriverStatus: DriverAccountStatus =
     isDriverBlockedInSupabase
@@ -542,7 +553,14 @@ export function DriverConsole({
           role: userProfile.role,
         });
 
-  const effectiveVerification: AccountStatus = driverStatusToLegacyAccountStatus(effectiveDriverStatus);
+  const effectiveVerification: AccountStatus =
+    isApprovedOrVerifiedInSupabase
+      ? 'APROBADO'
+      : isDriverBlockedInSupabase
+      ? 'RECHAZADO'
+      : hasProvisionalWorkPermit
+      ? 'PENDIENTE_CON_PERMISO'
+      : driverStatusToLegacyAccountStatus(effectiveDriverStatus);
 
   const provisionalDeadline = isApprovedOrVerifiedInSupabase
     ? null
@@ -555,15 +573,24 @@ export function DriverConsole({
     effectiveVerification,
     provisionalDeadline
   );
-  const isPhotoUnderReview = isApprovedOrVerifiedInSupabase
-    ? false
-    : (userProfile.pendingReviewDocs?.length ?? 0) > 0 ||
-      pendingReviewDocs.length > 0 ||
-      Boolean(userProfile.actualizadoParaRevision);
+  const isPhotoUnderReview =
+    isApprovedOrVerifiedInSupabase || hasProvisionalWorkPermit
+      ? false
+      : (userProfile.pendingReviewDocs?.length ?? 0) > 0 ||
+        pendingReviewDocs.length > 0 ||
+        Boolean(userProfile.actualizadoParaRevision);
 
-  const canWork = isApprovedOrVerifiedInSupabase
-    ? true
-    : !isPhotoUnderReview && canDriverWorkWithSplitStatus(effectiveDriverStatus, provisionalDeadline);
+  const canWork =
+    isApprovedOrVerifiedInSupabase || (hasProvisionalWorkPermit && !isProvisionalExpired)
+      ? true
+      : !isPhotoUnderReview &&
+        canDriverWorkWithSplitStatus(
+          effectiveDriverStatus,
+          provisionalDeadline,
+          undefined,
+          userProfile.accountStatus,
+          userProfile.estadoVerificacion
+        );
   const provisionalFormattedDate = formatProvisionalDateEs(provisionalDeadline);
 
   const verificationLabel =
@@ -573,6 +600,8 @@ export function DriverConsole({
       ? 'APROBADO'
       : effectiveDriverStatus === 'BLOQUEADO_CONDUCTOR'
       ? 'BLOQUEADO CONDUCTOR'
+      : hasProvisionalWorkPermit
+      ? 'PENDIENTE CON PERMISO'
       : isProvisionalActive
       ? 'PROVISIONAL'
       : 'PENDIENTE DOCUMENTOS';
@@ -821,33 +850,35 @@ export function DriverConsole({
       failValidation('Ingresa un teléfono válido para tu contacto de emergencia.');
       return;
     }
-    if (!photos.plate_photo) {
-      failValidation('Debes tomar la Foto de placa en vivo de tu vehículo.');
-      return;
-    }
-    if (!photos.vehicle_photo) {
-      failValidation('Debes subir la Foto del vehículo / moto.');
-      return;
-    }
-    if (!photos.property_card) {
-      failValidation('Debes subir la Tarjeta de Propiedad del vehículo.');
-      return;
-    }
-    if (!soatVencimiento) {
-      failValidation('Debes ingresar la fecha de vencimiento del SOAT.');
-      return;
-    }
-    if (!tecnomecanicaVencimiento) {
-      failValidation('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
-      return;
-    }
-    if (!photos.driver_license) {
-      failValidation('Debes subir la Foto de la Licencia de Conducción (Pase).');
-      return;
-    }
-    if (!licenseExpiry) {
-      failValidation('Debes ingresar la fecha de vencimiento de tu Licencia de Conducción (Pase).');
-      return;
+    if (!canWork) {
+      if (!photos.plate_photo) {
+        failValidation('Debes tomar la Foto de placa en vivo de tu vehículo.');
+        return;
+      }
+      if (!photos.vehicle_photo) {
+        failValidation('Debes subir la Foto del vehículo / moto.');
+        return;
+      }
+      if (!photos.property_card) {
+        failValidation('Debes subir la Tarjeta de Propiedad del vehículo.');
+        return;
+      }
+      if (!soatVencimiento) {
+        failValidation('Debes ingresar la fecha de vencimiento del SOAT.');
+        return;
+      }
+      if (!tecnomecanicaVencimiento) {
+        failValidation('Debes ingresar la fecha de vencimiento de la Revisión Tecnomecánica.');
+        return;
+      }
+      if (!photos.driver_license) {
+        failValidation('Debes subir la Foto de la Licencia de Conducción (Pase).');
+        return;
+      }
+      if (!licenseExpiry) {
+        failValidation('Debes ingresar la fecha de vencimiento de tu Licencia de Conducción (Pase).');
+        return;
+      }
     }
 
     setSaving(true);
@@ -1405,12 +1436,14 @@ export function DriverConsole({
 
                 {canWork && driverPlate ? (
                   <div className="space-y-3">
-                    {isProvisionalActive && (
+                    {(isProvisionalActive || hasProvisionalWorkPermit) && (
                       <div className="rounded-2xl bg-[#FEF08A] border border-[#EAB308] p-3.5 text-xs text-[#111827] space-y-1">
                         <div className="font-bold flex items-start gap-2">
                           <Clock className="w-4 h-4 text-[#111827] shrink-0 mt-0.5" />
                           <span>
-                            Cuenta provisional: tienes hasta el {provisionalFormattedDate} para subir tu documento pendiente
+                            {provisionalFormattedDate
+                              ? `Cuenta provisional: tienes hasta el ${provisionalFormattedDate} para subir tus documentos pendientes`
+                              : 'Cuenta habilitada con permiso provisional para trabajar aunque falten fotos.'}
                           </span>
                         </div>
                         {userProfile.rejectionReason && (
@@ -1488,18 +1521,20 @@ export function DriverConsole({
                   <div className="space-y-3">
                     <div
                       className={`rounded-2xl border p-3.5 text-xs leading-relaxed ${
-                        isProvisionalActive
+                        isProvisionalActive || hasProvisionalWorkPermit
                           ? 'bg-[#FEF08A] border-[#EAB308] text-[#111827]'
                           : 'bg-emerald-50 border-emerald-200 text-emerald-900'
                       }`}
                     >
                       <p className="font-bold">
-                        {isProvisionalActive
-                          ? `Cuenta provisional activa hasta el ${provisionalFormattedDate}`
+                        {isProvisionalActive || hasProvisionalWorkPermit
+                          ? provisionalFormattedDate
+                            ? `Cuenta provisional activa hasta el ${provisionalFormattedDate}`
+                            : '¡Cuenta habilitada con permiso provisional para trabajar!'
                           : '¡Tu cuenta está aprobada para trabajar en Moxi!'}
                       </p>
                       <p className="mt-1">
-                        Para conectarte al mapa, registra primero la placa y datos básicos de tu motocicleta.
+                        Para conectarte al mapa, registra primero la placa y datos básicos de tu vehículo.
                       </p>
                     </div>
 

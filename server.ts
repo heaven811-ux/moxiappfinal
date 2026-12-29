@@ -750,6 +750,9 @@ app.get(
       if (upper === 'SUPER_ADMIN' || upper === 'ADMIN' || upper === 'SOPORTE') {
         return upper as AuthorityRole;
       }
+      if (upper === 'MODERADOR' || upper === 'COORDINADOR') {
+        return 'SOPORTE';
+      }
       return 'USER' as AuthorityRole;
     });
     let vehicle =
@@ -794,10 +797,23 @@ app.get(
           profAcctUpper === 'APROBADO' ||
           profEstVerUpper === 'VERIFICADO' ||
           profEstVerUpper === 'APROBADO';
+        const profConPermiso =
+          !profApprovedOrVerified &&
+          (profAcctUpper === 'PENDIENTE_CON_PERMISO' ||
+            profEstVerUpper === 'PENDIENTE_CON_PERMISO');
+        const profSinPermiso =
+          !profApprovedOrVerified &&
+          !profConPermiso &&
+          (profAcctUpper === 'PENDIENTE_SIN_PERMISO' ||
+            profEstVerUpper === 'PENDIENTE_SIN_PERMISO');
         vehicle.verification_status = profApprovedOrVerified
           ? 'APROBADO'
           : profile.account_status === 'RECHAZADO' || vehicle.verification_status === 'RECHAZADO'
           ? 'RECHAZADO'
+          : profConPermiso
+          ? 'PENDIENTE_CON_PERMISO'
+          : profSinPermiso
+          ? 'PENDIENTE_SIN_PERMISO'
           : profile.account_status;
         vehicle.permiso_provisional_hasta = profApprovedOrVerified
           ? null
@@ -1387,7 +1403,15 @@ app.post(
       });
       return;
     }
-    if (!canDriverWorkWithSplitStatus(effectiveDriverStatus, provisionalUntil)) {
+    if (
+      !canDriverWorkWithSplitStatus(
+        effectiveDriverStatus,
+        provisionalUntil,
+        undefined,
+        profile?.account_status ?? vehicle.verification_status,
+        profile?.estado_verificacion
+      )
+    ) {
       if (effectiveDriverStatus === 'BLOQUEADO_CONDUCTOR') {
         res.status(403).json({
           error:
@@ -1395,7 +1419,12 @@ app.post(
         });
         return;
       }
-      if (isProvisionalPermissionExpired('PENDIENTE_VERIFICACION', provisionalUntil)) {
+      if (
+        isProvisionalPermissionExpired(
+          profile?.account_status ?? 'PENDIENTE_VERIFICACION',
+          provisionalUntil
+        )
+      ) {
         const formatted = formatProvisionalDateEs(provisionalUntil);
         res.status(403).json({
           error: `Tu permiso provisional de Conductor venció${formatted ? ` el ${formatted}` : ''}. Sube tus documentos pendientes para poder conectarte nuevamente.`,
@@ -3610,7 +3639,9 @@ app.post(
     const role: UserRole =
       existingUpperRole === 'SUPER_ADMIN' ||
       existingUpperRole === 'ADMIN' ||
-      existingUpperRole === 'SOPORTE'
+      existingUpperRole === 'SOPORTE' ||
+      existingUpperRole === 'MODERADOR' ||
+      existingUpperRole === 'COORDINADOR'
         ? (existingUpperRole as UserRole)
         : requestedRole || (existing?.role as UserRole) || 'passenger';
     const emergencyContactName =
@@ -3632,7 +3663,11 @@ app.post(
       ? rawPlateSync.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
       : existing?.active_plate || existingVeh?.plate || '';
     const isPrivilegedRole =
-      role === 'SUPER_ADMIN' || role === 'ADMIN' || role === 'SOPORTE';
+      role === 'SUPER_ADMIN' ||
+      role === 'ADMIN' ||
+      role === 'SOPORTE' ||
+      role === 'MODERADOR' ||
+      role === 'COORDINADOR';
     const isDriverRole =
       role === 'driver' ||
       role === 'both' ||
@@ -4414,7 +4449,7 @@ app.delete(
 app.post(
   '/api/admin/usuarios/:uid/admitir',
   requireFirebaseAuth,
-  requireAdmin,
+  requireSupportOrAdmin,
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const targetUid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
     if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
@@ -4489,12 +4524,21 @@ app.post(
       res.status(400).json({ error: 'UID inválido.' });
       return;
     }
-    if (status !== 'APROBADO' && status !== 'RECHAZADO' && status !== 'PENDIENTE_VERIFICACION') {
+    if (
+      status !== 'APROBADO' &&
+      status !== 'RECHAZADO' &&
+      status !== 'PENDIENTE_VERIFICACION' &&
+      status !== 'PENDIENTE_CON_PERMISO' &&
+      status !== 'PENDIENTE_SIN_PERMISO'
+    ) {
       res.status(400).json({ error: 'Estado de verificación inválido.' });
       return;
     }
 
-    if (status === 'PENDIENTE_VERIFICACION' && permisoProvisionalHasta) {
+    if (
+      (status === 'PENDIENTE_VERIFICACION' || status === 'PENDIENTE_CON_PERMISO') &&
+      permisoProvisionalHasta
+    ) {
       const checkMs = /^\d{4}-\d{2}-\d{2}$/.test(permisoProvisionalHasta)
         ? Date.parse(`${permisoProvisionalHasta}T23:59:59-05:00`)
         : Date.parse(permisoProvisionalHasta);

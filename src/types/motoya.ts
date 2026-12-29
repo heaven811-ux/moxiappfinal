@@ -6,8 +6,21 @@ type Timestamp = AppTimestamp;
 
 export const APP_VERSION = 'v1.0.2';
 
-export type UserRole = 'passenger' | 'driver' | 'both' | 'SUPER_ADMIN' | 'ADMIN' | 'SOPORTE';
-export type AccountStatus = 'PENDIENTE_VERIFICACION' | 'APROBADO' | 'RECHAZADO';
+export type UserRole =
+  | 'passenger'
+  | 'driver'
+  | 'both'
+  | 'SUPER_ADMIN'
+  | 'ADMIN'
+  | 'SOPORTE'
+  | 'MODERADOR'
+  | 'COORDINADOR';
+export type AccountStatus =
+  | 'PENDIENTE_VERIFICACION'
+  | 'PENDIENTE_CON_PERMISO'
+  | 'PENDIENTE_SIN_PERMISO'
+  | 'APROBADO'
+  | 'RECHAZADO';
 export type PassengerAccountStatus = 'ACTIVO' | 'BLOQUEADO';
 export type DriverAccountStatus = 'APROBADO' | 'PENDIENTE_DOCUMENTOS' | 'BLOQUEADO_CONDUCTOR';
 export type KycDocType =
@@ -1214,6 +1227,11 @@ export function hasActiveProvisionalPermission(
   status?: AccountStatus | null,
   provisionalUntilIso?: string | null
 ): boolean {
+  if (status === 'PENDIENTE_CON_PERMISO') {
+    if (!provisionalUntilIso) return true;
+    const ms = Date.parse(provisionalUntilIso);
+    return Number.isFinite(ms) ? ms > Date.now() : true;
+  }
   if (status !== 'PENDIENTE_VERIFICACION' || !provisionalUntilIso) return false;
   const ms = Date.parse(provisionalUntilIso);
   return Number.isFinite(ms) && ms > Date.now();
@@ -1223,7 +1241,12 @@ export function isProvisionalPermissionExpired(
   status?: AccountStatus | null,
   provisionalUntilIso?: string | null
 ): boolean {
-  if (status !== 'PENDIENTE_VERIFICACION' || !provisionalUntilIso) return false;
+  if (
+    (status !== 'PENDIENTE_VERIFICACION' && status !== 'PENDIENTE_CON_PERMISO') ||
+    !provisionalUntilIso
+  ) {
+    return false;
+  }
   const ms = Date.parse(provisionalUntilIso);
   return Number.isFinite(ms) && ms <= Date.now();
 }
@@ -1293,14 +1316,14 @@ export function evaluateGracePeriodEligibility(
 export function canDriverWork(
   status?: AccountStatus | null,
   provisionalUntilIso?: string | null,
-  missingOrRejectedDocs?: readonly (KycDocType | string)[] | null
+  _missingOrRejectedDocs?: readonly (KycDocType | string)[] | null
 ): boolean {
   if (status === 'APROBADO') return true;
-  if (status !== 'PENDIENTE_VERIFICACION' || !provisionalUntilIso) return false;
-  if (Array.isArray(missingOrRejectedDocs) && missingOrRejectedDocs.length > 0) {
-    const evalResult = evaluateGracePeriodEligibility(missingOrRejectedDocs);
-    if (!evalResult.eligibleForGracePeriod) return false;
+  if (status === 'PENDIENTE_CON_PERMISO') {
+    if (!provisionalUntilIso) return true;
+    return !isProvisionalPermissionExpired(status, provisionalUntilIso);
   }
+  if (status !== 'PENDIENTE_VERIFICACION' || !provisionalUntilIso) return false;
   return hasActiveProvisionalPermission(status, provisionalUntilIso);
 }
 
@@ -1330,8 +1353,37 @@ export function isDriverApprovedOrVerified(params?: {
   const roleNorm = String(params.role || '').trim().toLowerCase();
   if (drv === 'APROBADO') return true;
   if (acct === 'RECHAZADO') return false;
-  if (roleNorm === 'passenger') return false;
-  return acct === 'APROBADO' || estVer === 'VERIFICADO' || estVer === 'APROBADO';
+  if (acct === 'APROBADO' || estVer === 'VERIFICADO' || estVer === 'APROBADO') {
+    return roleNorm !== 'passenger' || acct === 'APROBADO' || estVer === 'VERIFICADO';
+  }
+  return false;
+}
+
+export function isDriverPermittedToWork(params?: {
+  accountStatus?: AccountStatus | string | null;
+  estadoVerificacion?: string | null;
+  driverStatus?: DriverAccountStatus | string | null;
+  role?: UserRole | string | null;
+  permisoProvisionalHasta?: string | null;
+}): boolean {
+  if (!params) return false;
+  const acct = String(params.accountStatus || '').trim().toUpperCase();
+  const estVer = String(params.estadoVerificacion || '').trim().toUpperCase();
+  const drv = String(params.driverStatus || '').trim().toUpperCase();
+  if (acct === 'RECHAZADO' || drv === 'BLOQUEADO_CONDUCTOR') return false;
+  if (
+    acct === 'APROBADO' ||
+    estVer === 'VERIFICADO' ||
+    estVer === 'APROBADO' ||
+    drv === 'APROBADO'
+  ) {
+    return true;
+  }
+  if (acct === 'PENDIENTE_CON_PERMISO' || estVer === 'PENDIENTE_CON_PERMISO') {
+    if (!params.permisoProvisionalHasta) return true;
+    return !isProvisionalPermissionExpired('PENDIENTE_CON_PERMISO', params.permisoProvisionalHasta);
+  }
+  return hasActiveProvisionalPermission('PENDIENTE_VERIFICACION', params.permisoProvisionalHasta);
 }
 
 export function resolveDriverStatus(params: {
@@ -1346,10 +1398,19 @@ export function resolveDriverStatus(params: {
 
   if (acctUpper === 'RECHAZADO') return 'BLOQUEADO_CONDUCTOR';
   if (
-    roleNorm !== 'passenger' &&
-    (acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO')
+    acctUpper === 'APROBADO' ||
+    estVerUpper === 'VERIFICADO' ||
+    (roleNorm !== 'passenger' && estVerUpper === 'APROBADO')
   ) {
     return 'APROBADO';
+  }
+  if (
+    acctUpper === 'PENDIENTE_CON_PERMISO' ||
+    estVerUpper === 'PENDIENTE_CON_PERMISO' ||
+    acctUpper === 'PENDIENTE_SIN_PERMISO' ||
+    estVerUpper === 'PENDIENTE_SIN_PERMISO'
+  ) {
+    return 'PENDIENTE_DOCUMENTOS';
   }
   if (
     params.driverStatus === 'APROBADO' ||
@@ -1378,11 +1439,29 @@ export function driverStatusToLegacyAccountStatus(status: DriverAccountStatus): 
 export function canDriverWorkWithSplitStatus(
   driverStatus?: DriverAccountStatus | null,
   provisionalUntilIso?: string | null,
-  missingOrRejectedDocs?: readonly (KycDocType | string)[] | null
+  _missingOrRejectedDocs?: readonly (KycDocType | string)[] | null,
+  accountStatus?: AccountStatus | string | null,
+  estadoVerificacion?: string | null
 ): boolean {
-  if (driverStatus === 'APROBADO') return true;
-  if (driverStatus === 'BLOQUEADO_CONDUCTOR') return false;
-  return canDriverWork('PENDIENTE_VERIFICACION', provisionalUntilIso, missingOrRejectedDocs);
+  const acctUpper = String(accountStatus || '').trim().toUpperCase();
+  const estVerUpper = String(estadoVerificacion || '').trim().toUpperCase();
+  if (acctUpper === 'RECHAZADO' || driverStatus === 'BLOQUEADO_CONDUCTOR') return false;
+  if (
+    driverStatus === 'APROBADO' ||
+    acctUpper === 'APROBADO' ||
+    estVerUpper === 'VERIFICADO' ||
+    estVerUpper === 'APROBADO'
+  ) {
+    return true;
+  }
+  if (acctUpper === 'PENDIENTE_CON_PERMISO' || estVerUpper === 'PENDIENTE_CON_PERMISO') {
+    if (!provisionalUntilIso) return true;
+    return !isProvisionalPermissionExpired('PENDIENTE_CON_PERMISO', provisionalUntilIso);
+  }
+  if (acctUpper === 'PENDIENTE_SIN_PERMISO' || estVerUpper === 'PENDIENTE_SIN_PERMISO') {
+    return false;
+  }
+  return canDriverWork('PENDIENTE_VERIFICACION', provisionalUntilIso);
 }
 
 export function formatProvisionalDateEs(iso?: string | null): string {

@@ -129,6 +129,11 @@ export function ProfileModal({
       driverStatus,
       role: userProfile.role,
     });
+  const hasProvisionalWorkPermit =
+    !Boolean(userProfile.bloqueado || userProfile.isBlocked) &&
+    (String(userProfile.accountStatus || '').trim().toUpperCase() === 'PENDIENTE_CON_PERMISO' ||
+      String(userProfile.estadoVerificacion || '').trim().toUpperCase() ===
+        'PENDIENTE_CON_PERMISO');
 
   const [photos, setPhotos] = useState<Partial<Record<KycDocType, string>>>({});
   const [storageFiles, setStorageFiles] = useState<KycStorageFileEntry[]>([]);
@@ -368,6 +373,7 @@ export function ProfileModal({
             <span className="text-slate-600 font-medium">Estados de cuenta</span>
             <div className="flex items-center gap-2 flex-wrap">
               {!isApprovedOrVerified &&
+                !hasProvisionalWorkPermit &&
                 (pendingReviewDocs.length > 0 || userProfile.actualizadoParaRevision || localUpdatedForReview) && (
                 <span className="px-2.5 py-1 rounded-lg bg-orange-100 border border-orange-300 text-orange-950 font-bold text-xs inline-flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-orange-700 shrink-0" />
@@ -383,7 +389,7 @@ export function ProfileModal({
               >
                 Pasajero: {passengerStatus}
               </span>
-              {hasVehicleOrDriverDocs && (
+              {(hasVehicleOrDriverDocs || hasProvisionalWorkPermit || userProfile.esConductor) && (
                 <span
                   className={`px-2 py-0.5 rounded-md font-mono-tabular font-bold border ${
                     driverStatus === 'APROBADO'
@@ -393,7 +399,12 @@ export function ProfileModal({
                       : 'bg-amber-50 border-amber-200 text-amber-800'
                   }`}
                 >
-                  Conductor: {!isApprovedOrVerified && pendingReviewDocs.length > 0 ? 'EN_REVISIÓN' : driverStatus}
+                  Conductor:{' '}
+                  {hasProvisionalWorkPermit
+                    ? 'PENDIENTE CON PERMISO'
+                    : !isApprovedOrVerified && pendingReviewDocs.length > 0
+                    ? 'EN_REVISIÓN'
+                    : driverStatus}
                 </span>
               )}
             </div>

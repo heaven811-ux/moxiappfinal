@@ -140,7 +140,13 @@ function MoxiApp() {
       return;
     }
     const rawRole = String(activeUserRoleForKyc || '').trim().toUpperCase();
-    if (rawRole === 'ADMIN' || rawRole === 'SUPER_ADMIN' || rawRole === 'SOPORTE') {
+    if (
+      rawRole === 'ADMIN' ||
+      rawRole === 'SUPER_ADMIN' ||
+      rawRole === 'SOPORTE' ||
+      rawRole === 'MODERADOR' ||
+      rawRole === 'COORDINADOR'
+    ) {
       setKycDocsCheck(null);
       return;
     }
@@ -163,7 +169,15 @@ function MoxiApp() {
   const missingDocsNotification = useMemo<MotoyaNotification | null>(() => {
     if (!userProfile) return null;
     const rawRole = String(userProfile.role || '').trim().toUpperCase();
-    if (rawRole === 'ADMIN' || rawRole === 'SUPER_ADMIN' || rawRole === 'SOPORTE') return null;
+    if (
+      rawRole === 'ADMIN' ||
+      rawRole === 'SUPER_ADMIN' ||
+      rawRole === 'SOPORTE' ||
+      rawRole === 'MODERADOR' ||
+      rawRole === 'COORDINADOR'
+    ) {
+      return null;
+    }
 
     const normalizedRole = String(userProfile.role || 'passenger').trim().toLowerCase();
     const isDriverRole = normalizedRole === 'driver' || normalizedRole === 'both';
@@ -223,18 +237,23 @@ function MoxiApp() {
         (driverStatus === 'BLOQUEADO_CONDUCTOR' ||
           driverPlate?.verificationStatus === 'RECHAZADO'));
 
+    const acctUpper = String(userProfile.accountStatus || '').trim().toUpperCase();
+    const estVerUpper = String(userProfile.estadoVerificacion || '').trim().toUpperCase();
     const isApprovedOrVerified =
       !isRejected &&
-      (String(userProfile.accountStatus || '').trim().toUpperCase() === 'APROBADO' ||
-        ['VERIFICADO', 'APROBADO'].includes(
-          String(userProfile.estadoVerificacion || '').trim().toUpperCase()
-        ));
+      (acctUpper === 'APROBADO' ||
+        estVerUpper === 'VERIFICADO' ||
+        estVerUpper === 'APROBADO');
+    const hasProvisionalWorkPermit =
+      !isRejected &&
+      (acctUpper === 'PENDIENTE_CON_PERMISO' || estVerUpper === 'PENDIENTE_CON_PERMISO');
 
     const pendingReviewForRole = Array.isArray(userProfile.pendingReviewDocs)
       ? userProfile.pendingReviewDocs.filter((d) => requiredDocs.includes(d))
       : [];
     const hasPendingReview =
       !isApprovedOrVerified &&
+      !hasProvisionalWorkPermit &&
       (pendingReviewForRole.length > 0 || Boolean(userProfile.actualizadoParaRevision));
 
     const isFullyApprovedByAdmin =
@@ -642,7 +661,14 @@ function MoxiApp() {
       setIsSupport(Boolean(serverIsSupport));
       setAuthError(null);
       const rawRole = String(profile?.role || '').trim().toUpperCase();
-      if (profile?.uid && rawRole !== 'ADMIN' && rawRole !== 'SUPER_ADMIN' && rawRole !== 'SOPORTE') {
+      if (
+        profile?.uid &&
+        rawRole !== 'ADMIN' &&
+        rawRole !== 'SUPER_ADMIN' &&
+        rawRole !== 'SOPORTE' &&
+        rawRole !== 'MODERADOR' &&
+        rawRole !== 'COORDINADOR'
+      ) {
         void getUserKycDocsFull()
           .then((res) => setKycDocsCheck({ uid: profile.uid, docs: res.docs || {} }))
           .catch(() => undefined);
@@ -1868,8 +1894,17 @@ function MoxiApp() {
   const isAdminOrSupportAccount =
     isAdmin ||
     isSupport ||
-    ['ADMIN', 'SUPER_ADMIN', 'SOPORTE'].includes(
+    ['ADMIN', 'SUPER_ADMIN', 'SOPORTE', 'MODERADOR', 'COORDINADOR'].includes(
       String(userProfile?.role || '').trim().toUpperCase()
+    );
+
+  const isAdmittedByStatus =
+    userProfile?.verificadoAdmin === true ||
+    ['APROBADO', 'PENDIENTE_CON_PERMISO'].includes(
+      String(userProfile?.accountStatus || '').trim().toUpperCase()
+    ) ||
+    ['VERIFICADO', 'APROBADO', 'PENDIENTE_CON_PERMISO'].includes(
+      String(userProfile?.estadoVerificacion || '').trim().toUpperCase()
     );
 
   const isPendingAdminAdmission =
@@ -1879,7 +1914,7 @@ function MoxiApp() {
     isAuthenticated &&
     Boolean(userProfile) &&
     !isAdminOrSupportAccount &&
-    userProfile?.verificadoAdmin !== true;
+    !isAdmittedByStatus;
 
   const handleCheckAdmissionStatus = async () => {
     if (checkingAdmission) return;
@@ -1892,14 +1927,22 @@ function MoxiApp() {
       setDriverPlate(vehicle);
       setIsAdmin(Boolean(serverIsAdmin));
       setIsSupport(Boolean(serverIsSupport));
+      const profileAdmittedByStatus =
+        profile?.verificadoAdmin === true ||
+        ['APROBADO', 'PENDIENTE_CON_PERMISO'].includes(
+          String(profile?.accountStatus || '').trim().toUpperCase()
+        ) ||
+        ['VERIFICADO', 'APROBADO', 'PENDIENTE_CON_PERMISO'].includes(
+          String(profile?.estadoVerificacion || '').trim().toUpperCase()
+        );
       const stillPending =
         Boolean(profile) &&
         !serverIsAdmin &&
         !serverIsSupport &&
-        !['ADMIN', 'SUPER_ADMIN', 'SOPORTE'].includes(
+        !['ADMIN', 'SUPER_ADMIN', 'SOPORTE', 'MODERADOR', 'COORDINADOR'].includes(
           String(profile?.role || '').trim().toUpperCase()
         ) &&
-        profile?.verificadoAdmin !== true;
+        !profileAdmittedByStatus;
       if (stillPending) {
         setAdmissionCheckNotice(
           'Tu cuenta aún está pendiente de admisión. Vuelve a comprobar en unos minutos.'

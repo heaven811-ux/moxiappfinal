@@ -106,6 +106,8 @@ const ROLE_LABELS: Record<string, string> = {
   SUPER_ADMIN: 'Administrador Principal',
   ADMIN: 'Administrador Supervisor',
   SOPORTE: 'Moderador',
+  MODERADOR: 'Moderador',
+  COORDINADOR: 'Coordinador',
 };
 
 function getEffectiveAuthority(
@@ -113,8 +115,10 @@ function getEffectiveAuthority(
 ): 'SUPER_ADMIN' | 'ADMIN' | 'SOPORTE' | 'USER' {
   const a = String(u?.authority_role || '').trim().toUpperCase();
   if (a === 'SUPER_ADMIN' || a === 'ADMIN' || a === 'SOPORTE') return a;
+  if (a === 'MODERADOR' || a === 'COORDINADOR') return 'SOPORTE';
   const r = String(u?.role || '').trim().toUpperCase();
   if (r === 'SUPER_ADMIN' || r === 'ADMIN' || r === 'SOPORTE') return r;
+  if (r === 'MODERADOR' || r === 'COORDINADOR') return 'SOPORTE';
   return 'USER';
 }
 
@@ -187,18 +191,27 @@ function classifyDirectUserStatus(u: KycApplicationRecord): 'blocked' | 'pending
   const driverState = resolveDriverStatus({
     driverStatus: u.estado_conductor,
     accountStatus: u.account_status,
+    estadoVerificacion: u.estado_verificacion,
     role: u.role,
   });
   if (passengerState === 'BLOQUEADO' || driverState === 'BLOQUEADO_CONDUCTOR' || Boolean(u.is_blocked)) {
     return 'blocked';
   }
+  const acctUpper = String(u.account_status || '').trim().toUpperCase();
+  const estVerUpper = String(u.estado_verificacion || '').trim().toUpperCase();
   if (
-    driverState === 'PENDIENTE_DOCUMENTOS' &&
-    hasActiveProvisionalPermission('PENDIENTE_VERIFICACION', u.permiso_provisional_hasta)
+    acctUpper === 'PENDIENTE_CON_PERMISO' ||
+    estVerUpper === 'PENDIENTE_CON_PERMISO' ||
+    (driverState === 'PENDIENTE_DOCUMENTOS' &&
+      hasActiveProvisionalPermission('PENDIENTE_VERIFICACION', u.permiso_provisional_hasta))
   ) {
     return 'pending_provisional';
   }
-  if (driverState === 'PENDIENTE_DOCUMENTOS') {
+  if (
+    acctUpper === 'PENDIENTE_SIN_PERMISO' ||
+    estVerUpper === 'PENDIENTE_SIN_PERMISO' ||
+    driverState === 'PENDIENTE_DOCUMENTOS'
+  ) {
     return 'pending';
   }
   return 'approved';
@@ -719,12 +732,6 @@ export function AdminPanel({
     if (targetAuth === 'SUPER_ADMIN') {
       return isSuperAdmin || isAdminGeneral;
     }
-    if (targetAuth === 'ADMIN') {
-      return isSuperAdmin;
-    }
-    if (targetAuth === 'SOPORTE') {
-      return isAdminGeneral;
-    }
     return isAdminGeneral || isSupportRole;
   };
 
@@ -733,7 +740,13 @@ export function AdminPanel({
     if (targetAuth === 'SUPER_ADMIN') {
       return false;
     }
-    return canChangeTargetStatus(target);
+    if (targetAuth === 'ADMIN') {
+      return isSuperAdmin;
+    }
+    if (targetAuth === 'SOPORTE') {
+      return isAdminGeneral;
+    }
+    return isAdminGeneral || isSupportRole;
   };
 
   const canDeleteTargetUser = (target: KycApplicationRecord): boolean => {
@@ -746,11 +759,10 @@ export function AdminPanel({
   };
 
   const canAdmitTargetUser = (target: KycApplicationRecord): boolean => {
-    if (!isAdminGeneral) return false;
+    if (!isAdminGeneral && !isSupportRole) return false;
     if (target.verificado_admin === true) return false;
     const targetAuth = getEffectiveAuthority(target);
     if (targetAuth === 'SUPER_ADMIN') return isSuperAdmin || isAdminGeneral;
-    if (targetAuth === 'ADMIN') return isSuperAdmin;
     return true;
   };
 
@@ -1394,7 +1406,9 @@ export function AdminPanel({
           (options?.sanctionBlock
             ? 'Cuenta bloqueada por sanción administrativa.'
             : 'Documentos o validación de identidad rechazados por el administrador.')
-        : nextStatus === 'PENDIENTE_VERIFICACION'
+        : nextStatus === 'PENDIENTE_VERIFICACION' ||
+          nextStatus === 'PENDIENTE_CON_PERMISO' ||
+          nextStatus === 'PENDIENTE_SIN_PERMISO'
         ? noteText
         : '';
 
@@ -1417,8 +1431,23 @@ export function AdminPanel({
           return next;
         });
         setActionSuccess(
-          `Aprobado completo guardado para ${app.full_name}. Nota de revisión limpiada y ya puede trabajar sin restricciones en Moxi.`
+          `Aprobado completo guardado para ${app.full_name}. Ya puede conectarse y trabajar sin restricciones en Moxi.`
         );
+      } else if (nextStatus === 'PENDIENTE_CON_PERMISO') {
+        if (permisoProvisionalHasta) {
+          const formatted = formatProvisionalDateEs(
+            /^\d{4}-\d{2}-\d{2}$/.test(permisoProvisionalHasta)
+              ? `${permisoProvisionalHasta}T23:59:59-05:00`
+              : permisoProvisionalHasta
+          );
+          setActionSuccess(
+            `${app.full_name} quedó "Pendiente CON permiso para trabajar" hasta el ${formatted || permisoProvisionalHasta}. Ya puede conectarse.`
+          );
+        } else {
+          setActionSuccess(
+            `${app.full_name} quedó "Pendiente CON permiso para trabajar" (conductor habilitado aunque le falten fotos).`
+          );
+        }
       } else if (nextStatus === 'PENDIENTE_VERIFICACION' && permisoProvisionalHasta) {
         const formatted = formatProvisionalDateEs(
           /^\d{4}-\d{2}-\d{2}$/.test(permisoProvisionalHasta)
@@ -1428,9 +1457,12 @@ export function AdminPanel({
         setActionSuccess(
           `${app.full_name} quedó "Pendiente CON permiso para trabajar" hasta el ${formatted || permisoProvisionalHasta}.`
         );
-      } else if (nextStatus === 'PENDIENTE_VERIFICACION') {
+      } else if (
+        nextStatus === 'PENDIENTE_SIN_PERMISO' ||
+        nextStatus === 'PENDIENTE_VERIFICACION'
+      ) {
         setActionSuccess(
-          `${app.full_name} quedó "Pendiente SIN permiso para trabajar". Está bloqueado hasta completar sus documentos.`
+          `${app.full_name} quedó "Pendiente SIN permiso para trabajar".`
         );
       } else if (options?.sanctionBlock) {
         setActionSuccess(`${app.full_name} quedó BLOQUEADO por sanción administrativa.`);
@@ -2776,7 +2808,9 @@ export function AdminPanel({
                 : app.account_status === 'RECHAZADO'
                 ? 'Rechazado'
                 : provisionalActive
-                ? `Pendiente CON permiso hasta ${provisionalFormatted}`
+                ? provisionalFormatted
+                  ? `Pendiente CON permiso hasta ${provisionalFormatted}`
+                  : 'Pendiente CON permiso para trabajar'
                 : provisionalExpired
                 ? `Pendiente SIN permiso (venció el ${provisionalFormatted})`
                 : 'Pendiente SIN permiso para trabajar';
@@ -3172,13 +3206,9 @@ export function AdminPanel({
                       <button
                         type="button"
                         disabled={processingUid === app.uid}
-                        onClick={() => {
-                          setProvisionalPickerUid((prev) => (prev === app.uid ? null : app.uid));
-                          setProvisionalDates((prev) => ({
-                            ...prev,
-                            [app.uid]: prev[app.uid] || getBogotaDateOffset(7),
-                          }));
-                        }}
+                        onClick={() =>
+                          void handleDecision(app, 'PENDIENTE_CON_PERMISO', null)
+                        }
                         className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] border border-[#111827] text-[#111827] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                       >
                         <Calendar className="w-4 h-4" />
@@ -3188,7 +3218,7 @@ export function AdminPanel({
                       <button
                         type="button"
                         disabled={processingUid === app.uid}
-                        onClick={() => void handleDecision(app, 'PENDIENTE_VERIFICACION', null)}
+                        onClick={() => void handleDecision(app, 'PENDIENTE_SIN_PERMISO', null)}
                         className="min-h-[44px] px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                       >
                         <Clock className="w-4 h-4" />
@@ -3284,7 +3314,7 @@ export function AdminPanel({
                           onClick={() =>
                             void handleDecision(
                               app,
-                              'PENDIENTE_VERIFICACION',
+                              'PENDIENTE_CON_PERMISO',
                               provisionalDates[app.uid] || getBogotaDateOffset(7)
                             )
                           }
@@ -3587,8 +3617,10 @@ export function AdminPanel({
                     u.permiso_provisional_hasta
                   );
                   const hasProvisionalDriver =
-                    driverSplitStatus === 'PENDIENTE_DOCUMENTOS' &&
-                    hasActiveProvisionalPermission('PENDIENTE_VERIFICACION', u.permiso_provisional_hasta);
+                    String(u.account_status || '').trim().toUpperCase() === 'PENDIENTE_CON_PERMISO' ||
+                    String(u.estado_verificacion || '').trim().toUpperCase() === 'PENDIENTE_CON_PERMISO' ||
+                    (driverSplitStatus === 'PENDIENTE_DOCUMENTOS' &&
+                      hasActiveProvisionalPermission('PENDIENTE_VERIFICACION', u.permiso_provisional_hasta));
                   const provisionalFormatted = formatProvisionalDateEs(u.permiso_provisional_hasta);
 
                   const passengerBadgeStyle =
@@ -3602,10 +3634,12 @@ export function AdminPanel({
                       : driverSplitStatus === 'BLOQUEADO_CONDUCTOR'
                       ? 'Conductor: BLOQUEADO'
                       : hasProvisionalDriver
-                      ? `Conductor: PROVISIONAL (hasta ${provisionalFormatted})`
+                      ? provisionalFormatted
+                        ? `Conductor: PROVISIONAL (hasta ${provisionalFormatted})`
+                        : 'Conductor: PENDIENTE CON PERMISO'
                       : provisionalExpired
                       ? `Conductor: PENDIENTE PAPELES (venció ${provisionalFormatted})`
-                      : 'Conductor: PENDIENTE PAPELES';
+                      : 'Conductor: PENDIENTE SIN PERMISO';
 
                   const driverBadgeStyle =
                     driverSplitStatus === 'APROBADO'
@@ -4067,13 +4101,9 @@ export function AdminPanel({
                           <button
                             type="button"
                             disabled={processingUid === u.uid}
-                            onClick={() => {
-                              setUsersProvisionalPickerUid((prev) => (prev === u.uid ? null : u.uid));
-                              setUsersProvisionalDates((prev) => ({
-                                ...prev,
-                                [u.uid]: prev[u.uid] || getBogotaDateOffset(7),
-                              }));
-                            }}
+                            onClick={() =>
+                              void handleDecision(u, 'PENDIENTE_CON_PERMISO', null)
+                            }
                             className="min-h-[42px] px-3.5 py-2 rounded-xl bg-[#FACC15] hover:bg-[#EAB308] border border-[#111827] text-[#111827] text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                           >
                             <Calendar className="w-4 h-4" />
@@ -4084,7 +4114,7 @@ export function AdminPanel({
                             type="button"
                             disabled={processingUid === u.uid}
                             onClick={() =>
-                              void handleDecision(u, 'PENDIENTE_VERIFICACION', null)
+                              void handleDecision(u, 'PENDIENTE_SIN_PERMISO', null)
                             }
                             className="min-h-[42px] px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                           >
@@ -4626,7 +4656,9 @@ export function AdminPanel({
 
           {!selectedChatUser && (() => {
             const chatPendingCount = chatUsersDirectory.filter(
-              (u) => u.account_status === 'PENDIENTE_VERIFICACION'
+              (u) =>
+                u.account_status === 'PENDIENTE_VERIFICACION' ||
+                u.account_status === 'PENDIENTE_SIN_PERMISO'
             ).length;
             const chatProvisionalCount = chatUsersDirectory.filter((u) =>
               hasActiveProvisionalPermission(u.account_status, u.permiso_provisional_hasta)
@@ -4637,7 +4669,11 @@ export function AdminPanel({
             const cleanChatQuery = normalizeTextEs(chatSearchQuery);
 
             const filteredChatUsers = chatUsersDirectory.filter((u) => {
-              if (chatFilter === 'pending' && u.account_status !== 'PENDIENTE_VERIFICACION') {
+              if (
+                chatFilter === 'pending' &&
+                u.account_status !== 'PENDIENTE_VERIFICACION' &&
+                u.account_status !== 'PENDIENTE_SIN_PERMISO'
+              ) {
                 return false;
               }
               if (
@@ -4792,13 +4828,16 @@ export function AdminPanel({
                         u.account_status,
                         u.permiso_provisional_hasta
                       );
+                      const provFormatted = formatProvisionalDateEs(u.permiso_provisional_hasta);
                       const provLabel = provActive
-                        ? `Provisional hasta ${formatProvisionalDateEs(u.permiso_provisional_hasta)}`
+                        ? provFormatted
+                          ? `Provisional hasta ${provFormatted}`
+                          : 'Pendiente CON permiso'
                         : u.account_status === 'APROBADO'
                         ? 'Aprobado'
                         : u.account_status === 'RECHAZADO'
                         ? 'Rechazado'
-                        : 'Pendiente';
+                        : 'Pendiente SIN permiso';
 
                       return (
                         <div
