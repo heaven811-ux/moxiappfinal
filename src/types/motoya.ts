@@ -1327,6 +1327,20 @@ export function canDriverWork(
   return hasActiveProvisionalPermission(status, provisionalUntilIso);
 }
 
+export function isDriverRoleOrProfile(input?: {
+  role?: UserRole | string | null;
+  es_conductor?: boolean | null;
+  esConductor?: boolean | null;
+  vehicles?: ReadonlyArray<unknown> | null;
+} | null): boolean {
+  if (!input) return false;
+  if (input.es_conductor === true || input.esConductor === true) return true;
+  const roleNorm = String(input.role || '').trim().toLowerCase();
+  if (roleNorm === 'driver' || roleNorm === 'both' || roleNorm === 'conductor') return true;
+  if (Array.isArray(input.vehicles) && input.vehicles.length > 0) return true;
+  return false;
+}
+
 export function resolvePassengerStatus(params: {
   passengerStatus?: PassengerAccountStatus | null;
   accountStatus?: AccountStatus | null;
@@ -1334,7 +1348,8 @@ export function resolvePassengerStatus(params: {
 }): PassengerAccountStatus {
   if (params.passengerStatus === 'BLOQUEADO') return 'BLOQUEADO';
   if (params.passengerStatus === 'ACTIVO') return 'ACTIVO';
-  if (params.role === 'passenger' && params.accountStatus === 'RECHAZADO') {
+  const acct = String(params.accountStatus || '').trim().toUpperCase();
+  if (acct === 'PENDIENTE_SIN_PERMISO' || acct === 'RECHAZADO') {
     return 'BLOQUEADO';
   }
   return 'ACTIVO';
@@ -1429,7 +1444,10 @@ export function isPassengerAllowed(params: {
   role?: UserRole | string | null;
 }): boolean {
   const acct = String(params.accountStatus || '').trim().toUpperCase();
-  if (acct === 'PENDIENTE_SIN_PERMISO' || acct === 'RECHAZADO') return false;
+  if (acct === 'RECHAZADO') return false;
+  if (params.passengerStatus === 'BLOQUEADO') return false;
+  if (params.passengerStatus === 'ACTIVO') return true;
+  if (acct === 'PENDIENTE_SIN_PERMISO') return false;
   return resolvePassengerStatus(params) === 'ACTIVO';
 }
 

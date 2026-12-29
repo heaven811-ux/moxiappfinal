@@ -25,6 +25,7 @@ import {
   getBogotaSurchargeStatus,
   getTariffForVehicle,
   hasActiveProvisionalPermission,
+  isDriverRoleOrProfile,
   isPassengerAllowed,
   isProvisionalPermissionExpired,
   type KycDocType,
@@ -3336,15 +3337,27 @@ export function buildKycApplicationView(
   resolvedAuthorityRole?: 'SUPER_ADMIN' | 'ADMIN' | 'SOPORTE' | 'USER',
   driverVehicles?: VehiculoRow[]
 ) {
-  const isPassengerOnly = String(u.role || '').trim().toLowerCase() === 'passenger';
-  const effectiveVeh = isPassengerOnly ? null : v || null;
-  const { submittedDocs, missingDocs } = computeDocLists(u.role, u.foto_perfil_path, effectiveVeh, {
-    uid: u.uid,
-    cedulaFrentePath: u.cedula_frente_path,
-    selfieWithIdPath: u.selfie_con_cedula_path,
-    platePhotoPath: isPassengerOnly ? '' : u.plate_photo_path,
-    existingSubmitted: Array.isArray(u.documentos_subidos) ? u.documentos_subidos : undefined,
+  const ownDriverVehicles = (driverVehicles || []).filter((item) => item.driver_uid === u.uid);
+  const ownedPrimaryVeh = v && v.driver_uid === u.uid ? v : ownDriverVehicles[0] || null;
+  const isDriverUser = isDriverRoleOrProfile({
+    role: u.role,
+    es_conductor: u.es_conductor,
+    vehicles: ownDriverVehicles.length > 0 ? ownDriverVehicles : ownedPrimaryVeh ? [ownedPrimaryVeh] : [],
   });
+  const isPassengerOnly = !isDriverUser;
+  const effectiveVeh = isPassengerOnly ? null : ownedPrimaryVeh;
+  const { submittedDocs, missingDocs } = computeDocLists(
+    isDriverUser ? (u.role === 'passenger' ? 'both' : u.role) : u.role,
+    u.foto_perfil_path,
+    effectiveVeh,
+    {
+      uid: u.uid,
+      cedulaFrentePath: u.cedula_frente_path,
+      selfieWithIdPath: u.selfie_con_cedula_path,
+      platePhotoPath: isPassengerOnly ? '' : u.plate_photo_path,
+      existingSubmitted: Array.isArray(u.documentos_subidos) ? u.documentos_subidos : undefined,
+    }
+  );
   const acctUpper = String(u.account_status || '').trim().toUpperCase();
   const estVerUpper = String(u.estado_verificacion || '').trim().toUpperCase();
   const isBlockedOrRejected = Boolean(u.bloqueado || u.is_blocked) || acctUpper === 'RECHAZADO';
@@ -3724,7 +3737,9 @@ export async function saveRegistrationOrSync(params: {
         accountStatus: existingUser.account_status,
         role: existingUser.role,
       })
-    : 'ACTIVO';
+    : params.initialAccountStatus === 'APROBADO' || params.initialAccountStatus === 'PENDIENTE_CON_PERMISO'
+    ? 'ACTIVO'
+    : 'BLOQUEADO';
   const nextPassengerStatus: PassengerAccountStatus =
     existingPassengerStatus === 'BLOQUEADO' ? 'BLOQUEADO' : 'ACTIVO';
 
@@ -3904,7 +3919,7 @@ export async function saveRegistrationOrSync(params: {
     }
     if (includeAdmissionCols) {
       payload.verificado_admin = false;
-      payload.estado_documentos = 'pendiente';
+      payload.estado_documentos = nextStatus;
     }
     if (includeUsuarioAliasCols) {
       payload.estado_verificacion = nextStatus;
@@ -6416,13 +6431,16 @@ export async function listAdminApplications(params: {
 
   const authoritySnapshot = await getAuthorityConfigSnapshot();
   const allViews = usuarios.map((u) => {
-    const isPass = String(u.role || '').trim().toLowerCase() === 'passenger';
-    const driverVehicles = isPass ? [] : vehiclesByDriver.get(u.uid) || [];
-    const matchedVeh = isPass
-      ? null
-      : (u.active_plate ? vehByPlate.get(u.active_plate.toUpperCase()) : undefined) ||
-        vehByDriver.get(u.uid) ||
-        null;
+    const driverVehicles = (vehiclesByDriver.get(u.uid) || []).filter(
+      (veh) => veh.driver_uid === u.uid
+    );
+    const activeUpper = (u.active_plate || '').trim().toUpperCase();
+    const matchedVeh =
+      (activeUpper
+        ? driverVehicles.find((veh) => (veh.plate || '').toUpperCase() === activeUpper)
+        : undefined) ||
+      driverVehicles[0] ||
+      null;
     const authRole = resolveAuthorityRoleSync(u, authoritySnapshot);
     return buildKycApplicationView(u, matchedVeh, authRole, driverVehicles);
   });
@@ -6447,8 +6465,8 @@ export async function listAdminApplications(params: {
       hasActiveProvisionalPermission(a.account_status, a.permiso_provisional_hasta)
     ).length,
     approved: allViews.filter((a) => a.account_status === 'APROBADO').length,
-    drivers: allViews.filter((a) => a.role === 'driver' || a.role === 'both').length,
-    passengers: allViews.filter((a) => a.role === 'passenger').length,
+    drivers: allViews.filter((a) => isDriverRoleOrProfile(a)).length,
+    passengers: allViews.length,
   };
 
   let filtered = allViews.filter((app) => {
@@ -6462,8 +6480,8 @@ export async function listAdminApplications(params: {
       return hasActiveProvisionalPermission(app.account_status, app.permiso_provisional_hasta);
     }
     if (params.filter === 'approved') return app.account_status === 'APROBADO';
-    if (params.filter === 'drivers') return app.role === 'driver' || app.role === 'both';
-    if (params.filter === 'passengers') return app.role === 'passenger';
+    if (params.filter === 'drivers') return isDriverRoleOrProfile(app);
+    if (params.filter === 'passengers') return true;
     return true;
   });
 
@@ -6561,13 +6579,16 @@ export async function listDirectUsuariosDirectory() {
 
   const authoritySnapshot = await getAuthorityConfigSnapshot();
   const users = usuarios.map((u) => {
-    const isPass = String(u.role || '').trim().toLowerCase() === 'passenger';
-    const driverVehicles = isPass ? [] : vehiclesByDriver.get(u.uid) || [];
-    const matchedVeh = isPass
-      ? null
-      : (u.active_plate ? vehByPlate.get(u.active_plate.toUpperCase()) : undefined) ||
-        vehByDriver.get(u.uid) ||
-        null;
+    const driverVehicles = (vehiclesByDriver.get(u.uid) || []).filter(
+      (veh) => veh.driver_uid === u.uid
+    );
+    const activeUpper = (u.active_plate || '').trim().toUpperCase();
+    const matchedVeh =
+      (activeUpper
+        ? driverVehicles.find((veh) => (veh.plate || '').toUpperCase() === activeUpper)
+        : undefined) ||
+      driverVehicles[0] ||
+      null;
     const authRole = resolveAuthorityRoleSync(u, authoritySnapshot);
     return buildKycApplicationView(u, matchedVeh, authRole, driverVehicles);
   });
@@ -6639,12 +6660,23 @@ export async function updateAdminApplicationStatus(params: {
       ? parseProvisionalDeadlineIso(params.permisoProvisionalHasta)
       : null;
 
+  const existingAcctUpper = String(existing.account_status || '').trim().toUpperCase();
+  const wasManuallyBlockedPassenger =
+    existing.estado_pasajero === 'BLOQUEADO' &&
+    existingAcctUpper !== 'PENDIENTE_SIN_PERMISO' &&
+    existingAcctUpper !== 'RECHAZADO';
   const preservedPassengerStatus: PassengerAccountStatus =
-    resolvePassengerStatus({
-      passengerStatus: existing.estado_pasajero,
-      accountStatus: existing.account_status,
-      role: existing.role,
-    }) === 'BLOQUEADO'
+    params.status === 'APROBADO' || params.status === 'PENDIENTE_CON_PERMISO'
+      ? wasManuallyBlockedPassenger
+        ? 'BLOQUEADO'
+        : 'ACTIVO'
+      : params.status === 'RECHAZADO' || params.status === 'PENDIENTE_SIN_PERMISO'
+      ? 'BLOQUEADO'
+      : resolvePassengerStatus({
+          passengerStatus: existing.estado_pasajero,
+          accountStatus: existing.account_status,
+          role: existing.role,
+        }) === 'BLOQUEADO'
       ? 'BLOQUEADO'
       : 'ACTIVO';
   const nextDriverStatus: DriverAccountStatus =
@@ -6885,16 +6917,44 @@ export async function updateAdminSplitUserStatus(params: {
     role: existing.role,
   });
 
+  const existingAcctUpper = String(existing.account_status || '').trim().toUpperCase();
+  const wasManuallyBlockedPassenger =
+    existing.estado_pasajero === 'BLOQUEADO' &&
+    existingAcctUpper !== 'PENDIENTE_SIN_PERMISO' &&
+    existingAcctUpper !== 'RECHAZADO';
   const nextPassengerStatus: PassengerAccountStatus =
-    params.passengerStatus ?? currentPassengerStatus;
+    params.passengerStatus !== undefined
+      ? params.passengerStatus
+      : params.driverStatus === 'APROBADO'
+      ? wasManuallyBlockedPassenger
+        ? 'BLOQUEADO'
+        : 'ACTIVO'
+      : currentPassengerStatus;
   const nextDriverStatus: DriverAccountStatus =
     params.driverStatus ?? currentDriverStatus;
 
-  const nextLegacyAccountStatus = driverStatusToLegacyAccountStatus(nextDriverStatus);
+  const isDriverStatusChanged = params.driverStatus !== undefined;
+  const nextLegacyAccountStatus: AccountStatus = isDriverStatusChanged
+    ? nextDriverStatus === 'APROBADO'
+      ? 'APROBADO'
+      : nextDriverStatus === 'BLOQUEADO_CONDUCTOR'
+      ? 'RECHAZADO'
+      : params.permisoProvisionalHasta
+      ? 'PENDIENTE_CON_PERMISO'
+      : 'PENDIENTE_SIN_PERMISO'
+    : existing.account_status;
+  const nextEstadoVerificacion = isDriverStatusChanged
+    ? nextLegacyAccountStatus === 'APROBADO'
+      ? 'VERIFICADO'
+      : nextLegacyAccountStatus
+    : existing.estado_verificacion || existing.account_status;
+  const nextEstadoDocumentos = isDriverStatusChanged
+    ? nextLegacyAccountStatus
+    : existing.estado_documentos || existing.account_status;
   const nowIso = new Date().toISOString();
 
   let nextProvisional: string | null = resolveUsuarioProvisionalUntil(existing);
-  if (params.driverStatus !== undefined) {
+  if (isDriverStatusChanged) {
     if (nextDriverStatus === 'APROBADO' || nextDriverStatus === 'BLOQUEADO_CONDUCTOR') {
       nextProvisional = null;
     } else if (params.permisoProvisionalHasta !== undefined) {
@@ -6906,7 +6966,7 @@ export async function updateAdminSplitUserStatus(params: {
 
   const cleanReason = (params.reason || '').trim().slice(0, 240);
   let nextReason = existing.rejection_reason || '';
-  if (params.driverStatus !== undefined) {
+  if (isDriverStatusChanged) {
     if (nextDriverStatus === 'APROBADO') {
       nextReason = cleanReason;
     } else if (nextDriverStatus === 'BLOQUEADO_CONDUCTOR') {
@@ -6927,33 +6987,44 @@ export async function updateAdminSplitUserStatus(params: {
     nextReason = cleanReason;
   }
 
-  provisionalPermissionFallbackMap.set(params.targetUid, nextProvisional);
-  if (params.driverStatus === 'APROBADO') {
-    actualizadoParaRevisionFallbackMap.set(params.targetUid, false);
-    pendingReviewDocsFallbackMap.set(params.targetUid, []);
+  if (isDriverStatusChanged) {
+    provisionalPermissionFallbackMap.set(params.targetUid, nextProvisional);
+    driverWorkOverrideMap.set(params.targetUid, nextLegacyAccountStatus);
+    if (params.driverStatus === 'APROBADO') {
+      actualizadoParaRevisionFallbackMap.set(params.targetUid, false);
+      pendingReviewDocsFallbackMap.set(params.targetUid, []);
+    }
   }
 
   const baseUpdate: Record<string, unknown> = {
-    account_status: nextLegacyAccountStatus,
     rejection_reason: nextReason,
     reviewed_by: params.reviewerEmail,
     reviewed_at: nowIso,
     updated_at: nowIso,
   };
+  if (isDriverStatusChanged) {
+    baseUpdate.account_status = nextLegacyAccountStatus;
+  }
 
   let includeSplitCols = true;
-  let includeProvCol = true;
+  let includeProvCol = isDriverStatusChanged;
   let includeReviewFlagCol = params.driverStatus === 'APROBADO';
   let includePendingReviewCol = params.driverStatus === 'APROBADO';
-  let includeAdmissionCols = params.driverStatus === 'APROBADO';
-  let includeUsuarioAliasCols = usuariosAliasColsSupported;
-  const computedEsConductor = resolveEsConductorFlag(
-    { ...existing, estado_conductor: nextDriverStatus },
-    Boolean(existingVeh)
-  );
+  let includeAdmissionCols = params.driverStatus === 'APROBADO' || Boolean(nextProvisional);
+  let includeUsuarioAliasCols = isDriverStatusChanged && usuariosAliasColsSupported;
+  let dbAccountStatus: AccountStatus = nextLegacyAccountStatus;
+  const computedEsConductor = isDriverStatusChanged
+    ? resolveEsConductorFlag(
+        { ...existing, estado_conductor: nextDriverStatus },
+        Boolean(existingVeh)
+      )
+    : Boolean(existing.es_conductor);
 
   const attemptUserUpdate = async () => {
     const payload: Record<string, unknown> = { ...baseUpdate };
+    if (isDriverStatusChanged) {
+      payload.account_status = dbAccountStatus;
+    }
     if (includeSplitCols) {
       payload.estado_pasajero = nextPassengerStatus;
       payload.estado_conductor = nextDriverStatus;
@@ -6969,18 +7040,25 @@ export async function updateAdminSplitUserStatus(params: {
     }
     if (includeAdmissionCols) {
       payload.verificado_admin = true;
-      payload.estado_documentos = 'aprobado';
+      payload.estado_documentos = nextEstadoDocumentos;
     }
     if (includeUsuarioAliasCols) {
-      payload.estado_verificacion = nextLegacyAccountStatus;
+      payload.estado_verificacion = nextEstadoVerificacion;
       payload.es_conductor = computedEsConductor;
     }
     return sb.from('usuarios').update(payload).eq('uid', params.targetUid).select(USUARIOS_CORE_COLS).single();
   };
 
   let userRes = await attemptUserUpdate();
-  for (let retry = 0; retry < 6 && userRes.error; retry += 1) {
+  for (let retry = 0; retry < 7 && userRes.error; retry += 1) {
     let handled = false;
+    if (
+      isAccountStatusCheckConstraintError(userRes.error) &&
+      (dbAccountStatus === 'PENDIENTE_CON_PERMISO' || dbAccountStatus === 'PENDIENTE_SIN_PERMISO')
+    ) {
+      dbAccountStatus = 'PENDIENTE_VERIFICACION';
+      handled = true;
+    }
     if (isMissingUsuarioAliasColError(userRes.error) && includeUsuarioAliasCols) {
       includeUsuarioAliasCols = false;
       usuariosAliasColsSupported = false;
@@ -7012,10 +7090,22 @@ export async function updateAdminSplitUserStatus(params: {
   throwIfError(userRes.error, 'admin.updateSplitUserStatus.usuario');
   await saveSplitStatusFallback(params.targetUid, nextPassengerStatus, nextDriverStatus);
 
-  const allowDriverWork = canDriverWorkWithSplitStatus(nextDriverStatus, nextProvisional);
-  if (existingVeh || params.driverStatus !== undefined) {
+  if (isDriverStatusChanged) {
+    const allowDriverWork = canDriverWorkWithSplitStatus(
+      nextDriverStatus,
+      nextProvisional,
+      undefined,
+      nextLegacyAccountStatus,
+      nextEstadoVerificacion
+    );
+    const vehVerificationStatus =
+      nextDriverStatus === 'APROBADO'
+        ? 'APROBADO'
+        : nextDriverStatus === 'BLOQUEADO_CONDUCTOR'
+        ? 'RECHAZADO'
+        : 'PENDIENTE_VERIFICACION';
     const vehUpdate: Record<string, unknown> = {
-      verification_status: nextLegacyAccountStatus,
+      verification_status: vehVerificationStatus,
       updated_at: nowIso,
     };
     if (!allowDriverWork) {
@@ -7070,7 +7160,9 @@ export async function updateAdminSplitUserStatus(params: {
 
   const savedUserRow: UsuarioRow = {
     ...(userRes.data as UsuarioRow),
-    estado_verificacion: nextLegacyAccountStatus,
+    account_status: nextLegacyAccountStatus,
+    estado_verificacion: nextEstadoVerificacion,
+    estado_documentos: nextEstadoDocumentos,
     es_conductor: computedEsConductor,
     estado_pasajero: nextPassengerStatus,
     estado_conductor: nextDriverStatus,
@@ -8199,7 +8291,7 @@ export async function startViajeByPlate(params: {
   if (!passenger) {
     throw new Error('Completa tu perfil antes de iniciar un viaje.');
   }
-  const passengerSplitStatus = resolvePassengerStatus({
+  const passengerAllowed = isPassengerAllowed({
     passengerStatus: passenger.estado_pasajero,
     accountStatus: passenger.account_status,
     role: passenger.role,
@@ -8216,9 +8308,11 @@ export async function startViajeByPlate(params: {
     (err as Error & { statusCode?: number }).statusCode = 403;
     throw err;
   }
-  if (passengerSplitStatus === 'BLOQUEADO') {
+  if (!passengerAllowed) {
     const err = new Error(
-      'Tu perfil de Pasajero está bloqueado por el Administrador. Contacta a Soporte Moxi.'
+      passenger.account_status === 'PENDIENTE_SIN_PERMISO'
+        ? 'Tu cuenta está en revisión por un administrador o moderador. Pronto te habilitaremos el servicio.'
+        : 'Tu perfil de Pasajero está bloqueado por el Administrador. Contacta a Soporte Moxi.'
     );
     (err as Error & { statusCode?: number }).statusCode = 403;
     throw err;
@@ -8451,7 +8545,7 @@ export async function requestMapRide(params: {
   if (!passenger) {
     throw new Error('Completa tu perfil antes de solicitar un viaje.');
   }
-  const passengerSplitStatus = resolvePassengerStatus({
+  const passengerAllowed = isPassengerAllowed({
     passengerStatus: passenger.estado_pasajero,
     accountStatus: passenger.account_status,
     role: passenger.role,
@@ -8468,9 +8562,11 @@ export async function requestMapRide(params: {
     (err as Error & { statusCode?: number }).statusCode = 403;
     throw err;
   }
-  if (passengerSplitStatus === 'BLOQUEADO') {
+  if (!passengerAllowed) {
     const err = new Error(
-      'Tu perfil de Pasajero está bloqueado por el Administrador. Contacta a Soporte Moxi.'
+      passenger.account_status === 'PENDIENTE_SIN_PERMISO'
+        ? 'Tu cuenta está en revisión por un administrador o moderador. Pronto te habilitaremos el servicio.'
+        : 'Tu perfil de Pasajero está bloqueado por el Administrador. Contacta a Soporte Moxi.'
     );
     (err as Error & { statusCode?: number }).statusCode = 403;
     throw err;

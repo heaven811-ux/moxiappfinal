@@ -13,6 +13,7 @@ import {
 import {
   evaluateDocumentExpiration,
   evaluateLicenseExpiration,
+  isDriverRoleOrProfile,
   KYC_DOC_LABELS,
   type KycDocType,
   type KycStorageFileEntry,
@@ -165,7 +166,11 @@ export function AdminVehicleDossiersSection({
   onConfirmDeletePhoto,
   onOpenLightbox,
 }: AdminVehicleDossiersSectionProps) {
-  const isDriver = app.role === 'driver' || app.role === 'both';
+  const isDriver = isDriverRoleOrProfile({
+    role: app.role,
+    es_conductor: app.es_conductor,
+    vehicles,
+  });
   const [drafts, setDrafts] = useState<Record<string, VehicleDraftState>>({});
   const [savingPlateKey, setSavingPlateKey] = useState<string | null>(null);
   const [uploadingDocKey, setUploadingDocKey] = useState<string | null>(null);

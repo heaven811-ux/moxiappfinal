@@ -49,6 +49,7 @@ import {
   formatDuration,
   formatProvisionalDateEs,
   hasActiveProvisionalPermission,
+  isDriverRoleOrProfile,
   isProvisionalPermissionExpired,
   KYC_DOC_LABELS,
   type KycDocType,
@@ -194,11 +195,15 @@ function classifyDirectUserStatus(u: KycApplicationRecord): 'blocked' | 'pending
     estadoVerificacion: u.estado_verificacion,
     role: u.role,
   });
-  if (passengerState === 'BLOQUEADO' || driverState === 'BLOQUEADO_CONDUCTOR' || Boolean(u.is_blocked)) {
-    return 'blocked';
-  }
   const acctUpper = String(u.account_status || '').trim().toUpperCase();
   const estVerUpper = String(u.estado_verificacion || '').trim().toUpperCase();
+  if (
+    acctUpper === 'RECHAZADO' ||
+    driverState === 'BLOQUEADO_CONDUCTOR' ||
+    Boolean(u.is_blocked)
+  ) {
+    return 'blocked';
+  }
   if (
     acctUpper === 'PENDIENTE_CON_PERMISO' ||
     estVerUpper === 'PENDIENTE_CON_PERMISO' ||
@@ -213,6 +218,9 @@ function classifyDirectUserStatus(u: KycApplicationRecord): 'blocked' | 'pending
     driverState === 'PENDIENTE_DOCUMENTOS'
   ) {
     return 'pending';
+  }
+  if (passengerState === 'BLOQUEADO') {
+    return 'blocked';
   }
   return 'approved';
 }
@@ -547,7 +555,7 @@ export function AdminPanel({
     }
     try {
       const found = await searchUsersForAdmin(q);
-      setDriverSearchResultsForMeta(found.filter((u) => u.role === 'driver' || u.role === 'both'));
+      setDriverSearchResultsForMeta(found.filter((u) => isDriverRoleOrProfile(u)));
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Error buscando conductores.');
     }
@@ -2765,8 +2773,13 @@ export function AdminPanel({
             const isExpanded = expandedUid === app.uid;
             const photosMap = photoCache[app.uid] || {};
             const extraStorageFiles = storageFilesCache[app.uid] || [];
-            const isDriver = app.role === 'driver' || app.role === 'both';
-            const userVehicles = isDriver ? vehiclesCache[app.uid] ?? app.vehicles ?? [] : [];
+            const userOwnVehicles = vehiclesCache[app.uid] ?? app.vehicles ?? [];
+            const isDriver = isDriverRoleOrProfile({
+              role: app.role,
+              es_conductor: app.es_conductor,
+              vehicles: userOwnVehicles,
+            });
+            const userVehicles = isDriver ? userOwnVehicles : [];
             const expectedOrder = isDriver ? DRIVER_KYC_DOC_ORDER : PASSENGER_KYC_DOC_ORDER;
             const allKnownDocOrder: readonly KycDocType[] = [
               ...DRIVER_KYC_DOC_ORDER,
@@ -3117,6 +3130,139 @@ export function AdminPanel({
                     />
                   </div>
                 )}
+
+                {/* Synchronized modality status bar: Pasajero, Moto, Carro, Taxi */}
+                <div className="pt-3 border-t border-slate-100">
+                  {(() => {
+                    const cardPassengerStatus = resolvePassengerStatus({
+                      passengerStatus: app.estado_pasajero,
+                      accountStatus: app.account_status,
+                      role: app.role,
+                    });
+                    const cardDriverStatus = resolveDriverStatus({
+                      driverStatus: app.estado_conductor,
+                      accountStatus: app.account_status,
+                      estadoVerificacion: app.estado_verificacion,
+                      role: app.role,
+                    });
+                    const cardIsDriverApproved =
+                      cardDriverStatus === 'APROBADO' ||
+                      app.account_status === 'APROBADO' ||
+                      app.account_status === 'PENDIENTE_CON_PERMISO';
+                    const modalities: Array<{ type: VehicleType; label: string }> = [
+                      { type: 'moto', label: 'Moto' },
+                      { type: 'carro', label: 'Carro' },
+                      { type: 'taxi', label: 'Taxi' },
+                    ];
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                        <div
+                          className={`rounded-xl border px-3 py-2 flex flex-col gap-1.5 ${
+                            cardPassengerStatus === 'ACTIVO'
+                              ? 'bg-emerald-50/70 border-emerald-200'
+                              : 'bg-red-50/70 border-red-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#111827]">Pasajero</span>
+                            <span
+                              className={`text-[10px] font-mono-tabular font-bold px-1.5 py-0.5 rounded border ${
+                                cardPassengerStatus === 'ACTIVO'
+                                  ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                  : 'bg-red-100 text-red-900 border-red-300'
+                              }`}
+                            >
+                              {cardPassengerStatus === 'ACTIVO' ? 'ACTIVO' : 'INACTIVO'}
+                            </span>
+                          </div>
+                          {canChangeTargetStatus(app) && (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={processingUid === app.uid}
+                                onClick={() =>
+                                  void handleSplitUserStatusChange(app, {
+                                    passengerStatus: 'ACTIVO',
+                                  })
+                                }
+                                className={`flex-1 min-h-[28px] px-2 py-0.5 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-50 ${
+                                  cardPassengerStatus === 'ACTIVO'
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50'
+                                }`}
+                              >
+                                Activo
+                              </button>
+                              <button
+                                type="button"
+                                disabled={processingUid === app.uid || !canBlockTargetAccount(app)}
+                                onClick={() =>
+                                  void handleSplitUserStatusChange(app, {
+                                    passengerStatus: 'BLOQUEADO',
+                                  })
+                                }
+                                className={`flex-1 min-h-[28px] px-2 py-0.5 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                  cardPassengerStatus === 'BLOQUEADO'
+                                    ? 'bg-red-600 text-white'
+                                    : 'bg-white border border-slate-200 text-slate-700 hover:bg-red-50'
+                                }`}
+                              >
+                                Bloqueado
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        {modalities.map(({ type, label }) => {
+                          const matchingVeh = userVehicles.find((v) => v.vehicleType === type);
+                          const isVehReady = Boolean(matchingVeh) && cardIsDriverApproved;
+                          return (
+                            <div
+                              key={type}
+                              className={`rounded-xl border px-3 py-2 flex flex-col justify-between gap-1 ${
+                                !matchingVeh
+                                  ? 'bg-slate-50 border-slate-200'
+                                  : isVehReady
+                                  ? 'bg-emerald-50/70 border-emerald-200'
+                                  : app.account_status === 'RECHAZADO'
+                                  ? 'bg-red-50/70 border-red-200'
+                                  : 'bg-amber-50/70 border-amber-200'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-[11px] font-bold text-[#111827]">{label}</span>
+                                <span
+                                  className={`text-[10px] font-mono-tabular font-bold px-1.5 py-0.5 rounded border ${
+                                    !matchingVeh
+                                      ? 'bg-slate-100 text-slate-600 border-slate-200'
+                                      : isVehReady
+                                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                      : app.account_status === 'RECHAZADO'
+                                      ? 'bg-red-100 text-red-900 border-red-300'
+                                      : 'bg-amber-100 text-amber-900 border-amber-300'
+                                  }`}
+                                >
+                                  {!matchingVeh
+                                    ? 'SIN REGISTRO'
+                                    : isVehReady
+                                    ? 'HABILITADO'
+                                    : app.account_status === 'RECHAZADO'
+                                    ? 'BLOQUEADO'
+                                    : 'PENDIENTE'}
+                                </span>
+                              </div>
+                              <div className="text-[10px] font-mono-tabular text-slate-600 truncate">
+                                {matchingVeh
+                                  ? `Placa: ${matchingVeh.plate}`
+                                  : 'Sin vehículo registrado'}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+                </div>
 
                 {/* Admin & Support decision controls (3 modalities + optional Rechazar) */}
                 {canChangeTargetStatus(app) ? (
@@ -3574,8 +3720,13 @@ export function AdminPanel({
                   const isExpanded = expandedUid === u.uid;
                   const photosMap = photoCache[u.uid] || {};
                   const extraStorageFiles = storageFilesCache[u.uid] || [];
-                  const isDriver = u.role === 'driver' || u.role === 'both';
-                  const userVehicles = isDriver ? vehiclesCache[u.uid] ?? u.vehicles ?? [] : [];
+                  const userOwnVehicles = vehiclesCache[u.uid] ?? u.vehicles ?? [];
+                  const isDriver = isDriverRoleOrProfile({
+                    role: u.role,
+                    es_conductor: u.es_conductor,
+                    vehicles: userOwnVehicles,
+                  });
+                  const userVehicles = isDriver ? userOwnVehicles : [];
                   const expectedOrder = isDriver ? DRIVER_KYC_DOC_ORDER : PASSENGER_KYC_DOC_ORDER;
                   const allKnownDocOrder: readonly KycDocType[] = [
                     ...DRIVER_KYC_DOC_ORDER,

@@ -55,6 +55,7 @@ export interface KycApplicationRecord {
   rate_per_minute: number;
   account_status: AccountStatus;
   estado_verificacion?: AccountStatus | string | null;
+  es_conductor?: boolean;
   verificado_admin?: boolean | null;
   estado_documentos?: string | null;
   estado_pasajero?: PassengerAccountStatus;
