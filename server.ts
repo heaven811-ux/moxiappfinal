@@ -3058,7 +3058,7 @@ app.post(
       tecnomecanicaVencimiento: role === 'driver' ? driverTecnoExpiry : null,
       secondVehicle,
       forceInitialSubmit: true,
-      initialAccountStatus: 'PENDIENTE_VERIFICACION',
+      initialAccountStatus: 'PENDIENTE_SIN_PERMISO',
       passwordHash,
       aceptoTerminos: true,
       fechaAceptacionTerminos,

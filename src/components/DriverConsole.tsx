@@ -1582,7 +1582,9 @@ export function DriverConsole({
                             : 'Tu modo Conductor está en PENDIENTE DE DOCUMENTOS / REVISIÓN.'}
                         </p>
                         <p className="mt-1">
-                          {effectiveDriverStatus === 'BLOQUEADO_CONDUCTOR'
+                          {userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO'
+                            ? 'Tu cuenta está en revisión por un administrador o moderador. Pronto te habilitaremos el servicio.'
+                            : effectiveDriverStatus === 'BLOQUEADO_CONDUCTOR'
                             ? 'Solo tu permiso para conducir está restringido; tu perfil de Pasajero sigue ACTIVO e independiente para pedir viajes. Revisa tus documentos abajo o comunícate con Soporte.'
                             : isProvisionalExpired
                             ? 'El sistema pausó tu conexión como conductor porque llegó la fecha límite sin completar tu documentación. Sube tu documento pendiente abajo para volver a conducir (tu modo Pasajero sigue activo).'

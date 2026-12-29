@@ -1144,10 +1144,12 @@ export function PassengerConsole({
                       compact
                     />
                     <p className="text-xs text-red-800 leading-relaxed">
-                      {userProfile.rejectionReason ||
-                        (isSuspendedByLowRating
-                          ? 'Tu calificación promedio bajó a 1.4 estrellas o menos, por lo que tu cuenta fue bloqueada indefinidamente para pedir viajes. Comunícate con el Administrador para revisión.'
-                          : 'Tu acceso para solicitar motos como Pasajero fue suspendido temporalmente. Si necesitas aclararlo, comunícate con Soporte en la pestaña Ayuda.')}
+                      {userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO'
+                        ? 'Tu cuenta está en revisión por un administrador o moderador. Pronto te habilitaremos el servicio.'
+                        : userProfile.rejectionReason ||
+                          (isSuspendedByLowRating
+                            ? 'Tu calificación promedio bajó a 1.4 estrellas o menos, por lo que tu cuenta fue bloqueada indefinidamente para pedir viajes. Comunícate con el Administrador para revisión.'
+                            : 'Tu acceso para solicitar motos como Pasajero fue suspendido temporalmente. Si necesitas aclararlo, comunícate con Soporte en la pestaña Ayuda.')}
                     </p>
                   </div>
                 </div>

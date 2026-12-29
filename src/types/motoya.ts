@@ -1428,6 +1428,8 @@ export function isPassengerAllowed(params: {
   accountStatus?: AccountStatus | null;
   role?: UserRole | string | null;
 }): boolean {
+  const acct = String(params.accountStatus || '').trim().toUpperCase();
+  if (acct === 'PENDIENTE_SIN_PERMISO' || acct === 'RECHAZADO') return false;
   return resolvePassengerStatus(params) === 'ACTIVO';
 }
 
