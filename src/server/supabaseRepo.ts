@@ -154,6 +154,7 @@ const SOPORTE_FULL_COLS = `${SOPORTE_CORE_COLS}, respuesta, respuesta_admin` as 
 
 let usuariosExtendedSelectSupported = true;
 let usuariosAdmissionColsSupported = true;
+let usuariosAliasColsSupported = true;
 let usuariosCoreColsSupported = true;
 let usuariosPasswordColSupported = true;
 let vehiculosExtendedSelectSupported = true;
@@ -165,9 +166,12 @@ let soporteExtendedSelectSupported = true;
 function getUsuariosSelectCols(includePassword = false): '*' {
   if (!usuariosCoreColsSupported) return '*';
   const ext = usuariosExtendedSelectSupported ? USUARIOS_PROFILE_COLS : USUARIOS_CORE_COLS;
-  const base = usuariosAdmissionColsSupported
+  let base = usuariosAdmissionColsSupported
     ? `${ext}, verificado_admin, estado_documentos`
     : ext;
+  if (usuariosAliasColsSupported) {
+    base = `${base}, estado_verificacion, es_conductor` as '*';
+  }
   return (includePassword && usuariosPasswordColSupported ? `${base}, password_hash` : base) as '*';
 }
 
@@ -175,6 +179,29 @@ function isMissingAdmissionColumnError(err: { message?: string; code?: string } 
   if (!err) return false;
   const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase();
   return msg.includes('verificado_admin') || msg.includes('estado_documentos');
+}
+
+function isMissingUsuarioAliasColError(err: { message?: string; code?: string } | null): boolean {
+  if (!err) return false;
+  const msg = `${err.code || ''} ${err.message || ''}`.toLowerCase();
+  return msg.includes('estado_verificacion') || msg.includes('es_conductor');
+}
+
+function resolveEsConductorFlag(
+  row: {
+    es_conductor?: boolean | null;
+    role?: string | null;
+    active_plate?: string | null;
+    estado_conductor?: string | null;
+  },
+  hasVehicle = false
+): boolean {
+  if (typeof row.es_conductor === 'boolean') return row.es_conductor;
+  const roleNorm = String(row.role || '').trim().toLowerCase();
+  if (roleNorm === 'driver' || roleNorm === 'both') return true;
+  if (hasVehicle) return true;
+  if ((row.active_plate || '').trim().length > 0) return true;
+  return row.estado_conductor === 'APROBADO';
 }
 
 function getVehiculosSelectCols(): '*' {
@@ -215,6 +242,8 @@ export interface UsuarioRow {
   emergency_contact_name: string;
   emergency_contact_phone: string;
   account_status: AccountStatus;
+  estado_verificacion?: AccountStatus | string | null;
+  es_conductor?: boolean | null;
   verificado_admin?: boolean | null;
   estado_documentos?: string | null;
   estado_pasajero?: PassengerAccountStatus;
@@ -242,6 +271,7 @@ export interface UsuarioRow {
 
 export interface VehiculoRow {
   plate: string;
+  placa?: string;
   driver_uid: string;
   usuario_id?: string;
   driver_name: string;
@@ -250,7 +280,9 @@ export interface VehiculoRow {
   vehicle_type?: VehicleType;
   tipo_vehiculo?: VehicleType;
   moto_brand: string;
+  marca?: string;
   moto_model: string;
+  modelo?: string;
   moto_color: string;
   color?: string;
   city: string;
@@ -1499,8 +1531,10 @@ export async function getUsuarioByUid(uid: string): Promise<UsuarioRow | null> {
     .select(getUsuariosSelectCols(false))
     .eq('uid', uid)
     .maybeSingle();
-  for (let retry = 0; retry < 3 && error && isMissingColumnSelectError(error); retry += 1) {
-    if (isMissingAdmissionColumnError(error) && usuariosAdmissionColsSupported) {
+  for (let retry = 0; retry < 4 && error && isMissingColumnSelectError(error); retry += 1) {
+    if (isMissingUsuarioAliasColError(error) && usuariosAliasColsSupported) {
+      usuariosAliasColsSupported = false;
+    } else if (isMissingAdmissionColumnError(error) && usuariosAdmissionColsSupported) {
       usuariosAdmissionColsSupported = false;
     } else if (usuariosExtendedSelectSupported) {
       usuariosExtendedSelectSupported = false;
@@ -1526,6 +1560,8 @@ export async function getUsuarioByUid(uid: string): Promise<UsuarioRow | null> {
   const resolvedPendingReview = resolvePendingReviewDocs(safeRow);
   return {
     ...safeRow,
+    estado_verificacion: safeRow.estado_verificacion || safeRow.account_status,
+    es_conductor: resolveEsConductorFlag(safeRow),
     cedula_frente_path: safeRow.cedula_frente_path || extraPaths?.cedulaFrentePath || '',
     selfie_con_cedula_path: safeRow.selfie_con_cedula_path || extraPaths?.selfieWithIdPath || '',
     plate_photo_path: safeRow.plate_photo_path || extraPaths?.platePhotoPath || '',
@@ -1595,6 +1631,9 @@ function isMissingVehiculoAliasColError(err: { message?: string; code?: string }
     msg.includes('usuario_id') ||
     msg.includes('tipo_vehiculo') ||
     msg.includes('tecno_vencimiento') ||
+    msg.includes('placa') ||
+    msg.includes('marca') ||
+    msg.includes('modelo') ||
     (msg.includes('color') && !msg.includes('moto_color')) ||
     msg.includes('pgrst204') ||
     msg.includes('42703')
@@ -1642,7 +1681,7 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
         const res = await sb
           .from('vehiculos_documentos')
           .select(
-            'plate, usuario_id, tipo_vehiculo, color, licencia_conduccion_url, licencia_vencimiento, soat_vencimiento, tecnomecanica_vencimiento, tecno_vencimiento, foto_vehiculo_path'
+            'plate, placa, usuario_id, tipo_vehiculo, marca, modelo, color, licencia_conduccion_url, licencia_vencimiento, soat_vencimiento, tecnomecanica_vencimiento, tecno_vencimiento, foto_vehiculo_path'
           )
           .in('plate', plates);
         rowsData = res.data as unknown[] | null;
@@ -1688,8 +1727,11 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
         const metaByPlate = new Map<
           string,
           {
+            placa?: string | null;
             usuario_id?: string | null;
             tipo_vehiculo?: VehicleType | null;
+            marca?: string | null;
+            modelo?: string | null;
             color?: string | null;
             licencia_conduccion_url?: string | null;
             licencia_vencimiento?: string | null;
@@ -1701,8 +1743,11 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
         >();
         for (const item of data as Array<{
           plate?: string;
+          placa?: string | null;
           usuario_id?: string | null;
           tipo_vehiculo?: VehicleType | null;
+          marca?: string | null;
+          modelo?: string | null;
           color?: string | null;
           licencia_conduccion_url?: string | null;
           licencia_vencimiento?: string | null;
@@ -1716,12 +1761,23 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
         for (const row of rows) {
           const dbMeta = metaByPlate.get(row.plate);
           if (dbMeta) {
+            if (dbMeta.placa && !row.placa) {
+              row.placa = dbMeta.placa;
+            }
             if (dbMeta.usuario_id && !row.usuario_id) {
               row.usuario_id = dbMeta.usuario_id;
             }
             if (dbMeta.tipo_vehiculo && !row.vehicle_type) {
               row.vehicle_type = dbMeta.tipo_vehiculo;
               row.tipo_vehiculo = dbMeta.tipo_vehiculo;
+            }
+            if (dbMeta.marca) {
+              if (!row.moto_brand) row.moto_brand = dbMeta.marca;
+              row.marca = dbMeta.marca;
+            }
+            if (dbMeta.modelo) {
+              if (!row.moto_model) row.moto_model = dbMeta.modelo;
+              row.modelo = dbMeta.modelo;
             }
             if (dbMeta.color && !row.moto_color) {
               row.moto_color = dbMeta.color;
@@ -1754,7 +1810,13 @@ async function hydrateVehiculoLicenseMeta(rows: VehiculoRow[]): Promise<void> {
   }
   for (const row of rows) {
     const fb = vehiculoDossierMetaFallbackMap.get(row.plate);
+    if (!row.placa) row.placa = row.plate;
+    if (!row.plate && row.placa) row.plate = row.placa;
     if (!row.usuario_id) row.usuario_id = row.driver_uid;
+    if (!row.moto_brand && row.marca) row.moto_brand = row.marca;
+    if (!row.marca && row.moto_brand) row.marca = row.moto_brand;
+    if (!row.moto_model && row.modelo) row.moto_model = row.modelo;
+    if (!row.modelo && row.moto_model) row.modelo = row.moto_model;
     if (!row.moto_color && row.color) row.moto_color = row.color;
     if (!row.color && row.moto_color) row.color = row.moto_color;
     if (!row.vehicle_type && row.tipo_vehiculo) row.vehicle_type = row.tipo_vehiculo;
@@ -1858,27 +1920,36 @@ function enrichVehiculoRow(
     distanceMeters = Math.round(haversineMeters(nearLat, nearLng, currentLat, currentLng));
   }
 
+  const resolvedPlate = row.plate || row.placa || '';
+  const resolvedBrand = row.moto_brand || row.marca || '';
+  const resolvedModel = row.moto_model || row.modelo || '';
   const resolvedColor = row.moto_color || row.color || '';
   const resolvedVehicleType = resolveVehicleType({
-    vehicleType: row.vehicle_type || row.tipo_vehiculo || vehiculoTypeFallbackMap.get(row.plate),
-    motoBrand: row.moto_brand,
-    motoModel: row.moto_model,
+    vehicleType: row.vehicle_type || row.tipo_vehiculo || vehiculoTypeFallbackMap.get(resolvedPlate),
+    motoBrand: resolvedBrand,
+    motoModel: resolvedModel,
     motoColor: resolvedColor,
-    plate: row.plate,
+    plate: resolvedPlate,
   });
   const vehicleScheme = getTariffForVehicle(
     officialTariffMemoryCache || DEFAULT_OFFICIAL_TARIFF,
     resolvedVehicleType
   );
 
-  const dossierFallback = vehiculoDossierMetaFallbackMap.get(row.plate);
+  const dossierFallback = vehiculoDossierMetaFallbackMap.get(resolvedPlate);
   const resolvedTecno =
     normalizeLicenseExpiryDate(row.tecno_vencimiento || row.tecnomecanica_vencimiento) ||
     dossierFallback?.tecnomecanicaVencimiento ||
     null;
   return {
     ...row,
+    plate: resolvedPlate,
+    placa: resolvedPlate,
     usuario_id: row.usuario_id || row.driver_uid,
+    moto_brand: resolvedBrand,
+    marca: resolvedBrand,
+    moto_model: resolvedModel,
+    modelo: resolvedModel,
     moto_color: resolvedColor,
     color: resolvedColor,
     vehicle_type: resolvedVehicleType,
@@ -2034,7 +2105,26 @@ export async function getVehiculoByDriverUid(uid: string, activePlate?: string):
           .maybeSingle();
       }
     }
-    row = (plateRes.data as VehiculoRow | null) ?? null;
+    const plateCandidate = (plateRes.data as VehiculoRow | null) ?? null;
+    if (
+      plateCandidate &&
+      (plateCandidate.driver_uid === uid || plateCandidate.usuario_id === uid)
+    ) {
+      row = plateCandidate;
+    }
+    if (!row && vehiculosAliasColsSupported) {
+      const placaRes = await sb
+        .from('vehiculos_documentos')
+        .select(getVehiculosSelectCols())
+        .eq('placa', activePlate)
+        .eq('usuario_id', uid)
+        .maybeSingle();
+      if (placaRes.error && isMissingVehiculoAliasColError(placaRes.error)) {
+        vehiculosAliasColsSupported = false;
+      } else if (!placaRes.error && placaRes.data) {
+        row = placaRes.data as VehiculoRow;
+      }
+    }
   }
   if (!row) {
     let drvRes = await sb
@@ -2066,6 +2156,20 @@ export async function getVehiculoByDriverUid(uid: string, activePlate?: string):
     }
     throwIfError(drvRes.error, 'vehiculos.getByDriver');
     row = (drvRes.data as VehiculoRow | null) ?? null;
+  }
+  if (!row && vehiculosAliasColsSupported) {
+    const byUsuarioRes = await sb
+      .from('vehiculos_documentos')
+      .select(getVehiculosSelectCols())
+      .eq('usuario_id', uid)
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (byUsuarioRes.error && isMissingVehiculoAliasColError(byUsuarioRes.error)) {
+      vehiculosAliasColsSupported = false;
+    } else if (!byUsuarioRes.error && byUsuarioRes.data) {
+      row = byUsuarioRes.data as VehiculoRow;
+    }
   }
   if (!row) return null;
   await hydrateVehiculoLicenseMeta([row]);
@@ -2113,7 +2217,26 @@ export async function listVehiculosByDriverUid(uid: string): Promise<VehiculoRow
     }
   }
   throwIfError(listRes.error, 'vehiculos.listByDriver');
-  const rows = (listRes.data as VehiculoRow[]) || [];
+  const mergedMap = new Map<string, VehiculoRow>();
+  for (const r of ((listRes.data as VehiculoRow[]) || [])) {
+    if (r.plate) mergedMap.set(r.plate, r);
+  }
+  if (vehiculosAliasColsSupported) {
+    const aliasRes = await sb
+      .from('vehiculos_documentos')
+      .select(getVehiculosSelectCols())
+      .eq('usuario_id', uid)
+      .order('is_available', { ascending: false })
+      .order('updated_at', { ascending: false });
+    if (aliasRes.error && isMissingVehiculoAliasColError(aliasRes.error)) {
+      vehiculosAliasColsSupported = false;
+    } else if (!aliasRes.error && Array.isArray(aliasRes.data)) {
+      for (const r of aliasRes.data as VehiculoRow[]) {
+        if (r.plate && !mergedMap.has(r.plate)) mergedMap.set(r.plate, r);
+      }
+    }
+  }
+  const rows = Array.from(mergedMap.values());
   if (rows.length > 0) {
     await hydrateVehiculoLicenseMeta(rows);
   }
@@ -2135,7 +2258,7 @@ export async function activateDriverVehiculo(
   const sb = getSupabaseAdmin();
   const cleanPlate = targetPlate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
   const existing = await getVehiculoByPlate(cleanPlate);
-  if (!existing || existing.driver_uid !== driverUid) {
+  if (!existing || (existing.driver_uid !== driverUid && existing.usuario_id !== driverUid)) {
     const err = new Error('El vehículo seleccionado no pertenece a tu cuenta.');
     (err as Error & { statusCode?: number }).statusCode = 404;
     throw err;
@@ -2175,13 +2298,34 @@ export async function activateDriverVehiculo(
     serviceStatus: 'DESCONECTADO',
   });
 
-  const { error: userErr } = await sb
-    .from('usuarios')
-    .update({
-      active_plate: cleanPlate,
-      updated_at: nowIso,
-    })
-    .eq('uid', driverUid);
+  const existingUser = await getUsuarioByUid(driverUid).catch(() => null);
+  const userUpdatePayload: Record<string, unknown> = {
+    active_plate: cleanPlate,
+    updated_at: nowIso,
+  };
+  let userErr: { message: string; code?: string } | null = null;
+  if (usuariosAliasColsSupported) {
+    const res = await sb
+      .from('usuarios')
+      .update({
+        ...userUpdatePayload,
+        es_conductor: true,
+        ...(existingUser?.account_status
+          ? { estado_verificacion: existingUser.estado_verificacion || existingUser.account_status }
+          : {}),
+      })
+      .eq('uid', driverUid);
+    if (res.error && isMissingUsuarioAliasColError(res.error)) {
+      usuariosAliasColsSupported = false;
+      const fallbackRes = await sb.from('usuarios').update(userUpdatePayload).eq('uid', driverUid);
+      userErr = fallbackRes.error;
+    } else {
+      userErr = res.error;
+    }
+  } else {
+    const fallbackRes = await sb.from('usuarios').update(userUpdatePayload).eq('uid', driverUid);
+    userErr = fallbackRes.error;
+  }
   throwIfError(userErr, 'usuarios.switchActivePlate');
 
   const vehicles = await listVehiculosByDriverUid(driverUid);
@@ -2350,8 +2494,11 @@ export async function registerOrUpdateDriverVehicle(params: {
       payload.vehicle_type = resolvedType;
     }
     if (includeAliasCols) {
+      payload.placa = cleanPlate;
       payload.usuario_id = params.uid;
       payload.tipo_vehiculo = resolvedType;
+      payload.marca = basePayload.moto_brand;
+      payload.modelo = basePayload.moto_model;
       payload.color = basePayload.moto_color;
       if (resolvedTecnoVenc) payload.tecno_vencimiento = resolvedTecnoVenc;
     }
@@ -2412,7 +2559,22 @@ export async function registerOrUpdateDriverVehicle(params: {
       role: nextRole,
       updated_at: nowIso,
     };
-    await sb.from('usuarios').update(userUpdate).eq('uid', params.uid);
+    if (usuariosAliasColsSupported) {
+      const updRes = await sb
+        .from('usuarios')
+        .update({
+          ...userUpdate,
+          estado_verificacion: existingUser.estado_verificacion || existingUser.account_status,
+          es_conductor: true,
+        })
+        .eq('uid', params.uid);
+      if (updRes.error && isMissingUsuarioAliasColError(updRes.error)) {
+        usuariosAliasColsSupported = false;
+        await sb.from('usuarios').update(userUpdate).eq('uid', params.uid);
+      }
+    } else {
+      await sb.from('usuarios').update(userUpdate).eq('uid', params.uid);
+    }
   }
 
   const vehicles = await listVehiculosByDriverUid(params.uid);
@@ -2958,30 +3120,34 @@ export function buildKycApplicationView(
 
   const activeUpper = (u.active_plate || '').trim().toUpperCase();
   const mappedVehicles: VehicleDossierRecord[] = vehListSource.map((vehItem) => {
+    const itemPlate = vehItem.plate || vehItem.placa || '';
+    const itemBrand = vehItem.moto_brand || vehItem.marca || '';
+    const itemModel = vehItem.moto_model || vehItem.modelo || '';
+    const itemColor = vehItem.moto_color || vehItem.color || '';
     const itemType = resolveVehicleType({
-      vehicleType: vehItem.vehicle_type || vehiculoTypeFallbackMap.get(vehItem.plate),
-      motoBrand: vehItem.moto_brand,
-      motoModel: vehItem.moto_model,
-      motoColor: vehItem.moto_color,
-      plate: vehItem.plate,
+      vehicleType: vehItem.vehicle_type || vehItem.tipo_vehiculo || vehiculoTypeFallbackMap.get(itemPlate),
+      motoBrand: itemBrand,
+      motoModel: itemModel,
+      motoColor: itemColor,
+      plate: itemPlate,
     });
-    const itemFb = vehiculoDossierMetaFallbackMap.get(vehItem.plate);
+    const itemFb = vehiculoDossierMetaFallbackMap.get(itemPlate);
     return {
-      plate: vehItem.plate,
+      plate: itemPlate,
       vehicleType: itemType,
-      motoBrand: vehItem.moto_brand || '',
-      motoModel: vehItem.moto_model || '',
-      motoColor: vehItem.moto_color || '',
+      motoBrand: itemBrand,
+      motoModel: itemModel,
+      motoColor: itemColor,
       verificationStatus: vehItem.verification_status,
       isAvailable: Boolean(vehItem.is_available),
       isBlocked: Boolean(vehItem.is_blocked),
       isActivePlate:
-        Boolean(activeUpper && vehItem.plate.toUpperCase() === activeUpper) ||
+        Boolean(activeUpper && itemPlate.toUpperCase() === activeUpper) ||
         vehListSource.length === 1,
       soatVencimiento:
         normalizeLicenseExpiryDate(vehItem.soat_vencimiento) || itemFb?.soatVencimiento || null,
       tecnomecanicaVencimiento:
-        normalizeLicenseExpiryDate(vehItem.tecnomecanica_vencimiento) ||
+        normalizeLicenseExpiryDate(vehItem.tecno_vencimiento || vehItem.tecnomecanica_vencimiento) ||
         itemFb?.tecnomecanicaVencimiento ||
         null,
       licenciaVencimiento:
@@ -3002,11 +3168,11 @@ export function buildKycApplicationView(
 
   const primaryVehicleType: VehicleType = effectiveVeh
     ? resolveVehicleType({
-        vehicleType: effectiveVeh.vehicle_type || vehiculoTypeFallbackMap.get(effectiveVeh.plate),
-        motoBrand: effectiveVeh.moto_brand,
-        motoModel: effectiveVeh.moto_model,
-        motoColor: effectiveVeh.moto_color,
-        plate: effectiveVeh.plate,
+        vehicleType: effectiveVeh.vehicle_type || effectiveVeh.tipo_vehiculo || vehiculoTypeFallbackMap.get(effectiveVeh.plate),
+        motoBrand: effectiveVeh.moto_brand || effectiveVeh.marca,
+        motoModel: effectiveVeh.moto_model || effectiveVeh.modelo,
+        motoColor: effectiveVeh.moto_color || effectiveVeh.color,
+        plate: effectiveVeh.plate || effectiveVeh.placa,
       })
     : 'moto';
 
@@ -3022,14 +3188,16 @@ export function buildKycApplicationView(
     authority_role: authorityRole,
     emergency_contact_name: u.emergency_contact_name,
     emergency_contact_phone: u.emergency_contact_phone,
-    plate: isPassengerOnly ? '' : effectiveVeh?.plate || u.active_plate || '',
+    plate: isPassengerOnly ? '' : effectiveVeh?.plate || effectiveVeh?.placa || u.active_plate || '',
     vehicle_type: isPassengerOnly ? undefined : primaryVehicleType,
-    moto_brand: isPassengerOnly ? '' : effectiveVeh?.moto_brand || '',
-    moto_model: isPassengerOnly ? '' : effectiveVeh?.moto_model || '',
-    moto_color: isPassengerOnly ? '' : effectiveVeh?.moto_color || '',
+    moto_brand: isPassengerOnly ? '' : effectiveVeh?.moto_brand || effectiveVeh?.marca || '',
+    moto_model: isPassengerOnly ? '' : effectiveVeh?.moto_model || effectiveVeh?.modelo || '',
+    moto_color: isPassengerOnly ? '' : effectiveVeh?.moto_color || effectiveVeh?.color || '',
     base_fare: effectiveVeh?.base_fare ?? 2000,
     rate_per_minute: effectiveVeh?.rate_per_minute ?? 450,
     account_status: u.account_status,
+    estado_verificacion: u.estado_verificacion || u.account_status,
+    es_conductor: resolveEsConductorFlag(u, vehListSource.length > 0),
     verificado_admin:
       u.verificado_admin === true ? true : u.verificado_admin === false ? false : null,
     estado_documentos: u.estado_documentos ?? null,
@@ -3344,6 +3512,7 @@ export async function saveRegistrationOrSync(params: {
   let includePendingReviewCol = true;
   let includeSplitStatusCols = true;
   let includeAdmissionCols = !existingUser;
+  let includeUsuarioAliasCols = usuariosAliasColsSupported;
   let includePasswordHashCol = Boolean(params.passwordHash);
 
   const attemptUsuarioUpsert = async () => {
@@ -3375,6 +3544,10 @@ export async function saveRegistrationOrSync(params: {
       payload.verificado_admin = false;
       payload.estado_documentos = 'pendiente';
     }
+    if (includeUsuarioAliasCols) {
+      payload.estado_verificacion = nextStatus;
+      payload.es_conductor = Boolean(isDriverRole || resolvedPlate);
+    }
     if (includePasswordHashCol && params.passwordHash) {
       payload.password_hash = params.passwordHash;
     }
@@ -3382,8 +3555,13 @@ export async function saveRegistrationOrSync(params: {
   };
 
   let savedUserRes = await attemptUsuarioUpsert();
-  for (let retry = 0; retry < 8 && savedUserRes.error; retry += 1) {
+  for (let retry = 0; retry < 9 && savedUserRes.error; retry += 1) {
     let handled = false;
+    if (isMissingUsuarioAliasColError(savedUserRes.error) && includeUsuarioAliasCols) {
+      includeUsuarioAliasCols = false;
+      usuariosAliasColsSupported = false;
+      handled = true;
+    }
     if (isMissingAdmissionColumnError(savedUserRes.error) && includeAdmissionCols) {
       includeAdmissionCols = false;
       handled = true;
@@ -3434,6 +3612,8 @@ export async function saveRegistrationOrSync(params: {
   const rawSavedUser = sanitizeUsuarioRow(savedUserRes.data as UsuarioRow);
   const savedUser: UsuarioRow = {
     ...rawSavedUser,
+    estado_verificacion: nextStatus,
+    es_conductor: Boolean(isDriverRole || resolvedPlate),
     verificado_admin: existingUser ? existingUser.verificado_admin ?? null : false,
     estado_documentos: existingUser ? existingUser.estado_documentos ?? null : 'pendiente',
     estado_pasajero: nextPassengerStatus,
@@ -3540,8 +3720,11 @@ export async function saveRegistrationOrSync(params: {
         payload.vehicle_type = resolvedPrimaryVehicleType;
       }
       if (includeVehAliasCols) {
+        payload.placa = resolvedPlate;
         payload.usuario_id = params.uid;
         payload.tipo_vehiculo = resolvedPrimaryVehicleType;
+        payload.marca = baseVehPayload.moto_brand;
+        payload.modelo = baseVehPayload.moto_model;
         payload.color = baseVehPayload.moto_color;
         if (resolvedTecnoExpiry) payload.tecno_vencimiento = resolvedTecnoExpiry;
       }
@@ -3790,6 +3973,7 @@ export async function replaceUserKycDocument(params: {
   let includeProvCol = wasApprovedOrRejected;
   let includePendingReviewCol = true;
   let includeSplitStatusCols = true;
+  let includeUsuarioAliasCols = usuariosAliasColsSupported;
   const attemptUserUpdate = async () => {
     const payload: Record<string, unknown> = { ...baseUserUpdate };
     if (includeDocCols) {
@@ -3812,12 +3996,20 @@ export async function replaceUserKycDocument(params: {
       payload.estado_pasajero = preservedPassengerStatus;
       payload.estado_conductor = nextDriverStatus;
     }
+    if (includeUsuarioAliasCols) {
+      payload.estado_verificacion = nextStatus;
+    }
     return sb.from('usuarios').update(payload).eq('uid', params.uid).select(USUARIOS_CORE_COLS).single();
   };
 
   let userRes = await attemptUserUpdate();
-  for (let retry = 0; retry < 6 && userRes.error; retry += 1) {
+  for (let retry = 0; retry < 7 && userRes.error; retry += 1) {
     let handled = false;
+    if (isMissingUsuarioAliasColError(userRes.error) && includeUsuarioAliasCols) {
+      includeUsuarioAliasCols = false;
+      usuariosAliasColsSupported = false;
+      handled = true;
+    }
     if (isMissingSplitStatusColumnError(userRes.error) && includeSplitStatusCols) {
       includeSplitStatusCols = false;
       handled = true;
@@ -3905,8 +4097,15 @@ export async function replaceUserKycDocument(params: {
     const attemptVehUpdate = async () => {
       const payload: Record<string, unknown> = { ...baseVehUpdate };
       if (includeVehAliasCols) {
+        payload.placa = existingVeh.plate;
         payload.usuario_id = params.uid;
         payload.tipo_vehiculo = vehType;
+        if (existingVeh.moto_brand || existingVeh.marca) {
+          payload.marca = existingVeh.moto_brand || existingVeh.marca;
+        }
+        if (existingVeh.moto_model || existingVeh.modelo) {
+          payload.modelo = existingVeh.moto_model || existingVeh.modelo;
+        }
         if (params.tecnomecanicaVencimiento !== undefined && nextTecnoExpiry) {
           payload.tecno_vencimiento = nextTecnoExpiry;
         }
@@ -5179,8 +5378,11 @@ export async function adminUpdateUserAndPhotos(params: {
           payload.vehicle_type = vehType;
         }
         if (includeVehAliasCols) {
+          payload.placa = targetVehPlate;
           payload.usuario_id = params.targetUid;
           payload.tipo_vehiculo = vehType;
+          payload.marca = nextMotoBrand;
+          payload.modelo = nextMotoModel;
           payload.color = nextMotoColor;
           payload.tecno_vencimiento = resolvedTecnoVenc;
         }
@@ -5291,8 +5493,11 @@ export async function adminUpdateUserAndPhotos(params: {
         const payload: Record<string, unknown> = { ...baseVehInsert };
         if (includeVehTypeCol) payload.vehicle_type = vehType;
         if (includeVehAliasCols) {
+          payload.placa = resolvedPlate;
           payload.usuario_id = params.targetUid;
           payload.tipo_vehiculo = vehType;
+          payload.marca = nextMotoBrand;
+          payload.modelo = nextMotoModel || 'Moto';
           payload.color = nextMotoColor;
           if (resolvedTecnoVenc) payload.tecno_vencimiento = resolvedTecnoVenc;
         }
@@ -5611,8 +5816,11 @@ export async function adminUpdateVehicleDossier(params: {
     const payload: Record<string, unknown> = { ...baseVehUpdate };
     if (includeVehTypeCol) payload.vehicle_type = vehType;
     if (includeVehAliasCols) {
+      payload.placa = newPlate;
       payload.usuario_id = params.targetUid;
       payload.tipo_vehiculo = vehType;
+      payload.marca = nextMotoBrand;
+      payload.modelo = nextMotoModel;
       payload.color = nextMotoColor;
       payload.tecno_vencimiento = resolvedTecnoVenc;
     }
@@ -5734,8 +5942,10 @@ export async function listAdminApplications(params: {
     sb.from('usuarios').select(getUsuariosSelectCols(false)).order('full_name', { ascending: true }).limit(1000),
     sb.from('vehiculos_documentos').select(getVehiculosSelectCols()).limit(1000),
   ]);
-  for (let retry = 0; retry < 3 && usersRes.error && isMissingColumnSelectError(usersRes.error); retry += 1) {
-    if (isMissingAdmissionColumnError(usersRes.error) && usuariosAdmissionColsSupported) {
+  for (let retry = 0; retry < 4 && usersRes.error && isMissingColumnSelectError(usersRes.error); retry += 1) {
+    if (isMissingUsuarioAliasColError(usersRes.error) && usuariosAliasColsSupported) {
+      usuariosAliasColsSupported = false;
+    } else if (isMissingAdmissionColumnError(usersRes.error) && usuariosAdmissionColsSupported) {
       usuariosAdmissionColsSupported = false;
     } else if (usuariosExtendedSelectSupported) {
       usuariosExtendedSelectSupported = false;
@@ -5866,8 +6076,10 @@ export async function listDirectUsuariosDirectory() {
     sb.from('usuarios').select(getUsuariosSelectCols(false)).order('full_name', { ascending: true }).limit(5000),
     sb.from('vehiculos_documentos').select(getVehiculosSelectCols()).limit(5000),
   ]);
-  for (let retry = 0; retry < 3 && usersRes.error && isMissingColumnSelectError(usersRes.error); retry += 1) {
-    if (isMissingAdmissionColumnError(usersRes.error) && usuariosAdmissionColsSupported) {
+  for (let retry = 0; retry < 4 && usersRes.error && isMissingColumnSelectError(usersRes.error); retry += 1) {
+    if (isMissingUsuarioAliasColError(usersRes.error) && usuariosAliasColsSupported) {
+      usuariosAliasColsSupported = false;
+    } else if (isMissingAdmissionColumnError(usersRes.error) && usuariosAdmissionColsSupported) {
       usuariosAdmissionColsSupported = false;
     } else if (usuariosExtendedSelectSupported) {
       usuariosExtendedSelectSupported = false;
@@ -6035,6 +6247,11 @@ export async function updateAdminApplicationStatus(params: {
   let includePendingReviewCol = true;
   let includeSplitStatusCols = true;
   let includeAdmissionCols = params.status === 'APROBADO';
+  let includeUsuarioAliasCols = usuariosAliasColsSupported;
+  const computedEsConductor = resolveEsConductorFlag(
+    { ...existing, estado_conductor: nextDriverStatus },
+    Boolean(existingVeh)
+  );
   const attemptUserUpdate = async () => {
     const payload: Record<string, unknown> = { ...baseUpdate };
     if (includeDocCols) {
@@ -6058,12 +6275,21 @@ export async function updateAdminApplicationStatus(params: {
       payload.verificado_admin = true;
       payload.estado_documentos = 'aprobado';
     }
+    if (includeUsuarioAliasCols) {
+      payload.estado_verificacion = params.status;
+      payload.es_conductor = computedEsConductor;
+    }
     return sb.from('usuarios').update(payload).eq('uid', params.targetUid).select(USUARIOS_CORE_COLS).single();
   };
 
   let userUpdateRes = await attemptUserUpdate();
-  for (let retry = 0; retry < 6 && userUpdateRes.error; retry += 1) {
+  for (let retry = 0; retry < 7 && userUpdateRes.error; retry += 1) {
     let handled = false;
+    if (isMissingUsuarioAliasColError(userUpdateRes.error) && includeUsuarioAliasCols) {
+      includeUsuarioAliasCols = false;
+      usuariosAliasColsSupported = false;
+      handled = true;
+    }
     if (isMissingAdmissionColumnError(userUpdateRes.error) && includeAdmissionCols) {
       includeAdmissionCols = false;
       handled = true;
@@ -6146,6 +6372,8 @@ export async function updateAdminApplicationStatus(params: {
 
   const savedUserRow: UsuarioRow = {
     ...(userUpdateRes.data as UsuarioRow),
+    estado_verificacion: params.status,
+    es_conductor: computedEsConductor,
     estado_pasajero: preservedPassengerStatus,
     estado_conductor: nextDriverStatus,
     actualizado_para_revision: false,
@@ -6245,6 +6473,11 @@ export async function updateAdminSplitUserStatus(params: {
   let includeReviewFlagCol = params.driverStatus === 'APROBADO';
   let includePendingReviewCol = params.driverStatus === 'APROBADO';
   let includeAdmissionCols = params.driverStatus === 'APROBADO';
+  let includeUsuarioAliasCols = usuariosAliasColsSupported;
+  const computedEsConductor = resolveEsConductorFlag(
+    { ...existing, estado_conductor: nextDriverStatus },
+    Boolean(existingVeh)
+  );
 
   const attemptUserUpdate = async () => {
     const payload: Record<string, unknown> = { ...baseUpdate };
@@ -6265,12 +6498,21 @@ export async function updateAdminSplitUserStatus(params: {
       payload.verificado_admin = true;
       payload.estado_documentos = 'aprobado';
     }
+    if (includeUsuarioAliasCols) {
+      payload.estado_verificacion = nextLegacyAccountStatus;
+      payload.es_conductor = computedEsConductor;
+    }
     return sb.from('usuarios').update(payload).eq('uid', params.targetUid).select(USUARIOS_CORE_COLS).single();
   };
 
   let userRes = await attemptUserUpdate();
-  for (let retry = 0; retry < 5 && userRes.error; retry += 1) {
+  for (let retry = 0; retry < 6 && userRes.error; retry += 1) {
     let handled = false;
+    if (isMissingUsuarioAliasColError(userRes.error) && includeUsuarioAliasCols) {
+      includeUsuarioAliasCols = false;
+      usuariosAliasColsSupported = false;
+      handled = true;
+    }
     if (isMissingAdmissionColumnError(userRes.error) && includeAdmissionCols) {
       includeAdmissionCols = false;
       handled = true;
@@ -6355,6 +6597,8 @@ export async function updateAdminSplitUserStatus(params: {
 
   const savedUserRow: UsuarioRow = {
     ...(userRes.data as UsuarioRow),
+    estado_verificacion: nextLegacyAccountStatus,
+    es_conductor: computedEsConductor,
     estado_pasajero: nextPassengerStatus,
     estado_conductor: nextDriverStatus,
     permiso_provisional_hasta: nextProvisional,
@@ -12546,6 +12790,11 @@ export async function admitirUsuarioAdmin(params: {
   let includeProvCol = true;
   let includeReviewFlagCol = true;
   let includePendingReviewCol = true;
+  let includeUsuarioAliasCols = usuariosAliasColsSupported;
+  const computedEsConductor = resolveEsConductorFlag(
+    { ...existing, estado_conductor: 'APROBADO' },
+    false
+  );
 
   const attemptUpdate = async () => {
     const payload: Record<string, unknown> = { ...basePayload };
@@ -12562,12 +12811,21 @@ export async function admitirUsuarioAdmin(params: {
     if (includePendingReviewCol) {
       payload.documentos_en_revision = [];
     }
+    if (includeUsuarioAliasCols) {
+      payload.estado_verificacion = 'APROBADO';
+      payload.es_conductor = computedEsConductor;
+    }
     return sb.from('usuarios').update(payload).eq('uid', cleanUid).select(USUARIOS_CORE_COLS).single();
   };
 
   let res = await attemptUpdate();
-  for (let retry = 0; retry < 5 && res.error; retry += 1) {
+  for (let retry = 0; retry < 6 && res.error; retry += 1) {
     let handled = false;
+    if (isMissingUsuarioAliasColError(res.error) && includeUsuarioAliasCols) {
+      includeUsuarioAliasCols = false;
+      usuariosAliasColsSupported = false;
+      handled = true;
+    }
     if (isMissingSplitStatusColumnError(res.error) && includeSplitStatusCols) {
       includeSplitStatusCols = false;
       handled = true;
@@ -12608,6 +12866,11 @@ export async function admitirUsuarioAdmin(params: {
     verificado_admin: true,
     estado_documentos: 'aprobado',
     account_status: 'APROBADO',
+    estado_verificacion: 'APROBADO',
+    es_conductor: resolveEsConductorFlag(
+      { ...(refreshedUser || existing), estado_conductor: 'APROBADO' },
+      Boolean(refreshedVeh)
+    ),
     estado_pasajero: 'ACTIVO',
     estado_conductor: 'APROBADO',
   };

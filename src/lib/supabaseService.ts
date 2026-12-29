@@ -43,6 +43,8 @@ interface UsuarioDto {
   emergency_contact_name: string;
   emergency_contact_phone: string;
   account_status: AccountStatus;
+  estado_verificacion?: AccountStatus | string | null;
+  es_conductor?: boolean | null;
   verificado_admin?: boolean | null;
   estado_documentos?: string | null;
   estado_pasajero?: PassengerAccountStatus;
@@ -67,14 +69,20 @@ interface UsuarioDto {
 
 interface VehiculoDto {
   plate: string;
+  placa?: string;
   driver_uid: string;
+  usuario_id?: string;
   driver_name: string;
   driver_photo: string;
   driver_badge_code: string;
   moto_brand: string;
+  marca?: string;
   moto_model: string;
+  modelo?: string;
   moto_color: string;
+  color?: string;
   vehicle_type?: VehicleType;
+  tipo_vehiculo?: VehicleType;
   city: string;
   base_fare: number;
   rate_per_minute: number;
@@ -105,6 +113,7 @@ interface VehiculoDto {
   licencia_vencimiento?: string | null;
   soat_vencimiento?: string | null;
   tecnomecanica_vencimiento?: string | null;
+  tecno_vencimiento?: string | null;
   foto_vehiculo_path?: string;
   created_at: string;
   updated_at: string;
@@ -227,6 +236,14 @@ function mapUsuarioDto(dto: UsuarioDto): UserProfile {
     emergencyContactPhone: dto.emergency_contact_phone,
     phoneVerified: Boolean(dto.phone_verified),
     accountStatus: dto.account_status,
+    estadoVerificacion: dto.estado_verificacion || dto.account_status,
+    esConductor:
+      typeof dto.es_conductor === 'boolean'
+        ? dto.es_conductor
+        : dto.role === 'driver' ||
+          dto.role === 'both' ||
+          Boolean((dto.active_plate || '').trim()) ||
+          driverStatus === 'APROBADO',
     verificadoAdmin:
       dto.verificado_admin === true
         ? true
@@ -262,21 +279,25 @@ function mapUsuarioDto(dto: UsuarioDto): UserProfile {
 }
 
 function mapVehiculoDto(dto: VehiculoDto): MotorcyclePlate {
+  const resolvedPlate = dto.plate || dto.placa || '';
+  const resolvedBrand = dto.moto_brand || dto.marca || '';
+  const resolvedModel = dto.moto_model || dto.modelo || '';
+  const resolvedColor = dto.moto_color || dto.color || '';
   return {
-    plate: dto.plate,
-    driverUid: dto.driver_uid,
+    plate: resolvedPlate,
+    driverUid: dto.driver_uid || dto.usuario_id || '',
     driverName: dto.driver_name,
     driverPhoto: dto.driver_photo,
     driverBadgeCode: dto.driver_badge_code,
-    motoBrand: dto.moto_brand,
-    motoModel: dto.moto_model,
-    motoColor: dto.moto_color,
+    motoBrand: resolvedBrand,
+    motoModel: resolvedModel,
+    motoColor: resolvedColor,
     vehicleType: resolveVehicleType({
-      vehicleType: dto.vehicle_type,
-      motoBrand: dto.moto_brand,
-      motoModel: dto.moto_model,
-      motoColor: dto.moto_color,
-      plate: dto.plate,
+      vehicleType: dto.vehicle_type || dto.tipo_vehiculo,
+      motoBrand: resolvedBrand,
+      motoModel: resolvedModel,
+      motoColor: resolvedColor,
+      plate: resolvedPlate,
     }),
     city: dto.city,
     baseFare: Number(dto.base_fare),
@@ -309,7 +330,7 @@ function mapVehiculoDto(dto: VehiculoDto): MotorcyclePlate {
     licenciaConduccionUrl: dto.licencia_conduccion_url ?? null,
     licenciaVencimiento: dto.licencia_vencimiento ?? null,
     soatVencimiento: dto.soat_vencimiento ?? null,
-    tecnomecanicaVencimiento: dto.tecnomecanica_vencimiento ?? null,
+    tecnomecanicaVencimiento: dto.tecno_vencimiento ?? dto.tecnomecanica_vencimiento ?? null,
     fotoVehiculoPath: dto.foto_vehiculo_path || undefined,
     createdAt: toAppTimestamp(dto.created_at),
     updatedAt: toAppTimestamp(dto.updated_at),

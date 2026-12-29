@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS public.usuarios (
   emergency_contact_phone TEXT NOT NULL DEFAULT '',
   account_status TEXT NOT NULL DEFAULT 'PENDIENTE_VERIFICACION'
     CHECK (account_status IN ('PENDIENTE_VERIFICACION', 'APROBADO', 'RECHAZADO')),
+  estado_verificacion TEXT NOT NULL DEFAULT 'PENDIENTE_VERIFICACION',
+  es_conductor BOOLEAN NOT NULL DEFAULT FALSE,
   permiso_provisional_hasta TIMESTAMPTZ,
   actualizado_para_revision BOOLEAN NOT NULL DEFAULT FALSE,
   rejection_reason TEXT NOT NULL DEFAULT '',
@@ -62,6 +64,8 @@ CREATE TABLE IF NOT EXISTS public.usuarios (
 );
 
 ALTER TABLE public.usuarios
+  ADD COLUMN IF NOT EXISTS estado_verificacion TEXT NOT NULL DEFAULT 'PENDIENTE_VERIFICACION',
+  ADD COLUMN IF NOT EXISTS es_conductor BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS calificacion_promedio NUMERIC(3,2) NOT NULL DEFAULT 5.00,
   ADD COLUMN IF NOT EXISTS total_calificaciones INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS total_viajes_completados INTEGER NOT NULL DEFAULT 0,
@@ -97,6 +101,7 @@ CREATE TRIGGER trg_usuarios_updated_at
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
   plate TEXT PRIMARY KEY,
+  placa TEXT NOT NULL DEFAULT '',
   driver_uid TEXT NOT NULL REFERENCES public.usuarios(uid) ON DELETE CASCADE,
   usuario_id TEXT REFERENCES public.usuarios(uid) ON DELETE CASCADE,
   driver_name TEXT NOT NULL DEFAULT '',
@@ -105,7 +110,9 @@ CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
   vehicle_type TEXT NOT NULL DEFAULT 'moto',
   tipo_vehiculo TEXT NOT NULL DEFAULT 'moto',
   moto_brand TEXT NOT NULL DEFAULT '',
+  marca TEXT NOT NULL DEFAULT '',
   moto_model TEXT NOT NULL DEFAULT 'Moto',
+  modelo TEXT NOT NULL DEFAULT '',
   moto_color TEXT NOT NULL DEFAULT '',
   color TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT 'Bogotá',
@@ -144,9 +151,12 @@ CREATE TABLE IF NOT EXISTS public.vehiculos_documentos (
 );
 
 ALTER TABLE public.vehiculos_documentos
+  ADD COLUMN IF NOT EXISTS placa TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS usuario_id TEXT,
   ADD COLUMN IF NOT EXISTS vehicle_type TEXT NOT NULL DEFAULT 'moto',
   ADD COLUMN IF NOT EXISTS tipo_vehiculo TEXT NOT NULL DEFAULT 'moto',
+  ADD COLUMN IF NOT EXISTS marca TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS modelo TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS color TEXT NOT NULL DEFAULT '',
   ADD COLUMN IF NOT EXISTS permiso_provisional_hasta TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS plate_photo_path TEXT NOT NULL DEFAULT '',
@@ -158,6 +168,7 @@ ALTER TABLE public.vehiculos_documentos
   ADD COLUMN IF NOT EXISTS licencia_vencimiento DATE;
 
 CREATE INDEX IF NOT EXISTS idx_vehiculos_driver_uid ON public.vehiculos_documentos (driver_uid);
+CREATE INDEX IF NOT EXISTS idx_vehiculos_placa ON public.vehiculos_documentos (placa);
 CREATE INDEX IF NOT EXISTS idx_vehiculos_usuario_tipo ON public.vehiculos_documentos (usuario_id, tipo_vehiculo);
 CREATE INDEX IF NOT EXISTS idx_vehiculos_disponibilidad
   ON public.vehiculos_documentos (is_available, verification_status, is_blocked);

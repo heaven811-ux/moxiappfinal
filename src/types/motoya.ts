@@ -351,6 +351,8 @@ export interface UserProfile {
   emergencyContactPhone: string;
   phoneVerified: boolean;
   accountStatus: AccountStatus;
+  estadoVerificacion?: AccountStatus | string | null;
+  esConductor?: boolean;
   verificadoAdmin?: boolean | null;
   estadoDocumentos?: string | null;
   passengerStatus?: PassengerAccountStatus;

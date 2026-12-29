@@ -246,19 +246,24 @@ export function DriverConsole({
       setMotoBrand(driverPlate.motoBrand);
       setMotoModel(driverPlate.motoModel);
       setMotoColor(driverPlate.motoColor);
-      if (driverPlate.licenciaVencimiento) {
-        setLicenseExpiry(driverPlate.licenciaVencimiento.slice(0, 10));
-      }
-      if (driverPlate.soatVencimiento) {
-        setSoatVencimiento(driverPlate.soatVencimiento.slice(0, 10));
-      }
-      if (driverPlate.tecnomecanicaVencimiento) {
-        setTecnomecanicaVencimiento(driverPlate.tecnomecanicaVencimiento.slice(0, 10));
-      }
+      setLicenseExpiry(
+        driverPlate.licenciaVencimiento ? driverPlate.licenciaVencimiento.slice(0, 10) : ''
+      );
+      setSoatVencimiento(
+        driverPlate.soatVencimiento ? driverPlate.soatVencimiento.slice(0, 10) : ''
+      );
+      setTecnomecanicaVencimiento(
+        driverPlate.tecnomecanicaVencimiento
+          ? driverPlate.tecnomecanicaVencimiento.slice(0, 10)
+          : ''
+      );
     }
   }, [
     driverPlate?.plate,
     driverPlate?.vehicleType,
+    driverPlate?.motoBrand,
+    driverPlate?.motoModel,
+    driverPlate?.motoColor,
     driverPlate?.licenciaVencimiento,
     driverPlate?.soatVencimiento,
     driverPlate?.tecnomecanicaVencimiento,
