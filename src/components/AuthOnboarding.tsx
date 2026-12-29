@@ -1715,12 +1715,6 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                           value={secPhotos.property_card}
                           onCapture={(url) => setSecPhotos((prev) => ({ ...prev, property_card: url }))}
                         />
-                        <LiveCameraCapture
-                          label="Foto SOAT del 2º vehículo"
-                          helperText="Póliza SOAT del 2º vehículo."
-                          value={secPhotos.soat}
-                          onCapture={(url) => setSecPhotos((prev) => ({ ...prev, soat: url }))}
-                        />
                       </div>
                     </div>
                   )}
@@ -1738,12 +1732,6 @@ export function AuthGate({ onSignIn, onPhoneAuthSuccess, loading, errorMsg }: Au
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div className="space-y-2">
-                      <LiveCameraCapture
-                        label="SOAT vigente"
-                        helperText="Captura nítida de tu póliza SOAT."
-                        value={regPhotos.soat}
-                        onCapture={(url) => setRegPhotos((prev) => ({ ...prev, soat: url }))}
-                      />
                       <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
                         <label className="block text-[11px] font-bold text-[#111827]">
                           Fecha de vencimiento del SOAT *
@@ -2194,7 +2182,6 @@ export function RegistrationForm({
     'cedula_front',
     'cedula_back',
     'driver_license',
-    'soat',
     'property_card',
     'selfie_with_id',
   ];
@@ -3455,12 +3442,6 @@ export function RegistrationForm({
                           value={secPhotos.property_card}
                           onCapture={(url) => setSecPhotos((prev) => ({ ...prev, property_card: url }))}
                         />
-                        <LiveCameraCapture
-                          label="Foto SOAT del 2º vehículo"
-                          helperText="Póliza SOAT del 2º vehículo."
-                          value={secPhotos.soat}
-                          onCapture={(url) => setSecPhotos((prev) => ({ ...prev, soat: url }))}
-                        />
                       </div>
                     </div>
                   )}
@@ -3474,7 +3455,7 @@ export function RegistrationForm({
                   Documentos del conductor con cámara en vivo
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Sube los documentos que tengas a la mano ahora. Si te falta alguno (como el SOAT o la Tarjeta de Propiedad), igual puedes enviar tu solicitud y completarlo después desde tu Perfil.
+                  Sube los documentos que tengas a la mano ahora. Si te falta alguno (como la Cédula o la Tarjeta de Propiedad), igual puedes enviar tu solicitud y completarlo después desde tu Perfil.
                 </p>
               </div>
 
@@ -3523,12 +3504,6 @@ export function RegistrationForm({
                 </div>
 
                 <div className="space-y-2">
-                  <LiveCameraCapture
-                    label="SOAT vigente"
-                    helperText="Póliza SOAT del vehículo registrado."
-                    value={photos.soat}
-                    onCapture={(url) => setCapturedPhoto('soat', url)}
-                  />
                   <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-3 space-y-1.5">
                     <label className="block text-xs font-bold text-[#111827]">
                       Fecha de vencimiento del SOAT *

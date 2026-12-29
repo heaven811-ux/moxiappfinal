@@ -87,7 +87,6 @@ export const DRIVER_REQUIRED_DOCS: readonly KycDocType[] = [
   'profile_live',
   'cedula_front',
   'driver_license',
-  'soat',
   'property_card',
   'selfie_with_id',
 ];
@@ -1587,22 +1586,49 @@ export async function getUsuarioByUid(uid: string): Promise<UsuarioRow | null> {
   const safeRow = attachSplitStatusSync(sanitizeUsuarioRow(row));
   const extraPaths = userExtraPathFallbackMap.get(uid);
   const resolvedPendingReview = resolvePendingReviewDocs(safeRow);
+  const acctUpper = String(safeRow.account_status || '').trim().toUpperCase();
+  const estVerUpper = String(safeRow.estado_verificacion || '').trim().toUpperCase();
+  const isApprovedOrVerified =
+    acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO';
+  if (isApprovedOrVerified) {
+    actualizadoParaRevisionFallbackMap.set(uid, false);
+    pendingReviewDocsFallbackMap.set(uid, []);
+  }
+  const normalizedRole = String(safeRow.role || '').trim().toLowerCase();
+  const resolvedDriverState: DriverAccountStatus =
+    isApprovedOrVerified && normalizedRole !== 'passenger'
+      ? 'APROBADO'
+      : safeRow.estado_conductor || 'PENDIENTE_DOCUMENTOS';
   return {
     ...safeRow,
-    estado_verificacion: safeRow.estado_verificacion || safeRow.account_status,
-    es_conductor: resolveEsConductorFlag(safeRow),
+    account_status: isApprovedOrVerified ? 'APROBADO' : safeRow.account_status,
+    estado_verificacion:
+      estVerUpper === 'VERIFICADO'
+        ? 'VERIFICADO'
+        : isApprovedOrVerified
+        ? 'APROBADO'
+        : safeRow.estado_verificacion || safeRow.account_status,
+    estado_conductor: resolvedDriverState,
+    es_conductor: resolveEsConductorFlag({
+      ...safeRow,
+      estado_conductor: resolvedDriverState,
+    }),
     cedula_frente_path: safeRow.cedula_frente_path || extraPaths?.cedulaFrentePath || '',
     selfie_con_cedula_path: safeRow.selfie_con_cedula_path || extraPaths?.selfieWithIdPath || '',
     plate_photo_path: safeRow.plate_photo_path || extraPaths?.platePhotoPath || '',
-    documentos_en_revision: resolvedPendingReview,
-    actualizado_para_revision: Boolean(
-      safeRow.actualizado_para_revision ||
-        actualizadoParaRevisionFallbackMap.get(uid) ||
-        resolvedPendingReview.length > 0 ||
-        (safeRow.rejection_reason || '').includes('Actualizado - Listo para revisión') ||
-        (safeRow.rejection_reason || '').includes('Cambio en revisión por el administrador')
-    ),
-    permiso_provisional_hasta: resolveUsuarioProvisionalUntil(safeRow),
+    documentos_en_revision: isApprovedOrVerified ? [] : resolvedPendingReview,
+    actualizado_para_revision: isApprovedOrVerified
+      ? false
+      : Boolean(
+          safeRow.actualizado_para_revision ||
+            actualizadoParaRevisionFallbackMap.get(uid) ||
+            resolvedPendingReview.length > 0 ||
+            (safeRow.rejection_reason || '').includes('Actualizado - Listo para revisión') ||
+            (safeRow.rejection_reason || '').includes('Cambio en revisión por el administrador')
+        ),
+    permiso_provisional_hasta: isApprovedOrVerified
+      ? null
+      : resolveUsuarioProvisionalUntil(safeRow),
   };
 }
 
@@ -2892,13 +2918,19 @@ export async function setVehiculoAvailability(
   if (!existing || existing.driver_uid !== driverUid) {
     throw new Error('No eres propietario de esta placa.');
   }
-  const effectiveStatus: AccountStatus =
-    driverUser?.account_status === 'RECHAZADO' || existing.verification_status === 'RECHAZADO'
-      ? 'RECHAZADO'
-      : driverUser?.account_status ?? existing.verification_status;
+  const acctUpper = String(driverUser?.account_status || '').trim().toUpperCase();
+  const estVerUpper = String(driverUser?.estado_verificacion || '').trim().toUpperCase();
+  const isApprovedOrVerifiedUser =
+    acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO';
+  const effectiveStatus: AccountStatus = isApprovedOrVerifiedUser
+    ? 'APROBADO'
+    : driverUser?.account_status === 'RECHAZADO' || existing.verification_status === 'RECHAZADO'
+    ? 'RECHAZADO'
+    : driverUser?.account_status ?? existing.verification_status;
   const driverSplitStatus = resolveDriverStatus({
     driverStatus: driverUser?.estado_conductor,
     accountStatus: effectiveStatus,
+    estadoVerificacion: driverUser?.estado_verificacion,
     role: driverUser?.role || 'driver',
   });
   const provisionalUntil =
@@ -3196,16 +3228,27 @@ export function buildKycApplicationView(
     platePhotoPath: isPassengerOnly ? '' : u.plate_photo_path,
     existingSubmitted: Array.isArray(u.documentos_subidos) ? u.documentos_subidos : undefined,
   });
-  const provisionalUntil =
-    resolveUsuarioProvisionalUntil(u) || (effectiveVeh ? resolveVehiculoProvisionalUntil(effectiveVeh) : null) || null;
-  const pendingReviewDocs = resolvePendingReviewDocs(u);
-  const actualizadoParaRevision = Boolean(
-    u.actualizado_para_revision ||
-      actualizadoParaRevisionFallbackMap.get(u.uid) ||
-      pendingReviewDocs.length > 0 ||
-      (u.rejection_reason || '').includes('Actualizado - Listo para revisión') ||
-      (u.rejection_reason || '').includes('Cambio en revisión por el administrador')
-  );
+  const isApprovedOrVerifiedInDb =
+    !Boolean(u.bloqueado || u.is_blocked) &&
+    String(u.account_status || '').trim().toUpperCase() !== 'RECHAZADO' &&
+    (String(u.account_status || '').trim().toUpperCase() === 'APROBADO' ||
+      ['VERIFICADO', 'APROBADO'].includes(
+        String(u.estado_verificacion || '').trim().toUpperCase()
+      ));
+
+  const provisionalUntil = isApprovedOrVerifiedInDb
+    ? null
+    : resolveUsuarioProvisionalUntil(u) || (effectiveVeh ? resolveVehiculoProvisionalUntil(effectiveVeh) : null) || null;
+  const pendingReviewDocs = isApprovedOrVerifiedInDb ? [] : resolvePendingReviewDocs(u);
+  const actualizadoParaRevision = isApprovedOrVerifiedInDb
+    ? false
+    : Boolean(
+        u.actualizado_para_revision ||
+          actualizadoParaRevisionFallbackMap.get(u.uid) ||
+          pendingReviewDocs.length > 0 ||
+          (u.rejection_reason || '').includes('Actualizado - Listo para revisión') ||
+          (u.rejection_reason || '').includes('Cambio en revisión por el administrador')
+      );
   const rawUpperRole = String(u.role || '').trim().toUpperCase();
   const fallbackAuthority: 'SUPER_ADMIN' | 'ADMIN' | 'SOPORTE' | 'USER' =
     rawUpperRole === 'SUPER_ADMIN'
@@ -3217,7 +3260,17 @@ export function buildKycApplicationView(
       : 'USER';
   const authorityRole = resolvedAuthorityRole || fallbackAuthority;
 
-  const withSplit = attachSplitStatusSync(u);
+  const normalizedUsuarioForSync: UsuarioRow = isApprovedOrVerifiedInDb
+    ? {
+        ...u,
+        account_status: 'APROBADO',
+        estado_conductor: isPassengerOnly ? u.estado_conductor : 'APROBADO',
+        actualizado_para_revision: false,
+        documentos_en_revision: [],
+        permiso_provisional_hasta: null,
+      }
+    : u;
+  const withSplit = attachSplitStatusSync(normalizedUsuarioForSync);
   const licenseFb = effectiveVeh?.plate ? vehiculoDossierMetaFallbackMap.get(effectiveVeh.plate) : undefined;
 
   const vehListSource = isPassengerOnly
@@ -3248,7 +3301,10 @@ export function buildKycApplicationView(
       motoBrand: itemBrand,
       motoModel: itemModel,
       motoColor: itemColor,
-      verificationStatus: vehItem.verification_status,
+      verificationStatus:
+        isApprovedOrVerifiedInDb && vehItem.verification_status !== 'RECHAZADO' && !vehItem.is_blocked
+          ? 'APROBADO'
+          : vehItem.verification_status,
       isAvailable: Boolean(vehItem.is_available),
       isBlocked: Boolean(vehItem.is_blocked),
       isActivePlate:
@@ -3305,8 +3361,11 @@ export function buildKycApplicationView(
     moto_color: isPassengerOnly ? '' : effectiveVeh?.moto_color || effectiveVeh?.color || '',
     base_fare: effectiveVeh?.base_fare ?? 2000,
     rate_per_minute: effectiveVeh?.rate_per_minute ?? 450,
-    account_status: u.account_status,
-    estado_verificacion: u.estado_verificacion || u.account_status,
+    account_status: normalizedUsuarioForSync.account_status,
+    estado_verificacion:
+      isApprovedOrVerifiedInDb
+        ? u.estado_verificacion || 'VERIFICADO'
+        : u.estado_verificacion || u.account_status,
     es_conductor: resolveEsConductorFlag(u, vehListSource.length > 0),
     verificado_admin:
       u.verificado_admin === true ? true : u.verificado_admin === false ? false : null,

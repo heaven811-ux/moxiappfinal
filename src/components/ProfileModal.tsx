@@ -17,6 +17,7 @@ import {
   evaluateDocumentExpiration,
   evaluateLicenseExpiration,
   getRequiredKycDocsForRole,
+  isDriverApprovedOrVerified,
   isLowRatingBlocked,
   KYC_DOC_LABELS,
   type KycDocType,
@@ -116,8 +117,18 @@ export function ProfileModal({
   const driverStatus = resolveDriverStatus({
     driverStatus: userProfile.driverStatus,
     accountStatus: userProfile.accountStatus,
+    estadoVerificacion: userProfile.estadoVerificacion,
     role: userProfile.role,
   });
+  const isApprovedOrVerified =
+    !Boolean(userProfile.bloqueado || userProfile.isBlocked) &&
+    String(userProfile.accountStatus || '').trim().toUpperCase() !== 'RECHAZADO' &&
+    isDriverApprovedOrVerified({
+      accountStatus: userProfile.accountStatus,
+      estadoVerificacion: userProfile.estadoVerificacion,
+      driverStatus,
+      role: userProfile.role,
+    });
 
   const [photos, setPhotos] = useState<Partial<Record<KycDocType, string>>>({});
   const [storageFiles, setStorageFiles] = useState<KycStorageFileEntry[]>([]);
@@ -166,7 +177,10 @@ export function ProfileModal({
           if (myPlateData?.licenciaVencimiento) {
             setLicenseExpiry(myPlateData.licenciaVencimiento.slice(0, 10));
           }
-          setPendingReviewDocs(userProfile.pendingReviewDocs || []);
+          setPendingReviewDocs(isApprovedOrVerified ? [] : userProfile.pendingReviewDocs || []);
+          if (isApprovedOrVerified) {
+            setLocalUpdatedForReview(false);
+          }
         }
       } catch {
         // Ignore initial load error
@@ -177,7 +191,7 @@ export function ProfileModal({
     return () => {
       active = false;
     };
-  }, [userProfile.uid, userProfile.activePlate, userProfile.pendingReviewDocs]);
+  }, [userProfile.uid, userProfile.activePlate, userProfile.pendingReviewDocs, isApprovedOrVerified]);
 
   const handleImmediatePhotoReplace = async (docType: KycDocType, dataUrl: string) => {
     setErrorMsg(null);
@@ -353,7 +367,8 @@ export function ProfileModal({
           <div className="rounded-xl bg-[#FFFBEB] border border-[#FEF08A] px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-xs">
             <span className="text-slate-600 font-medium">Estados de cuenta</span>
             <div className="flex items-center gap-2 flex-wrap">
-              {(pendingReviewDocs.length > 0 || userProfile.actualizadoParaRevision || localUpdatedForReview) && (
+              {!isApprovedOrVerified &&
+                (pendingReviewDocs.length > 0 || userProfile.actualizadoParaRevision || localUpdatedForReview) && (
                 <span className="px-2.5 py-1 rounded-lg bg-orange-100 border border-orange-300 text-orange-950 font-bold text-xs inline-flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-orange-700 shrink-0" />
                   Foto actualizada - En revisión
@@ -378,7 +393,7 @@ export function ProfileModal({
                       : 'bg-amber-50 border-amber-200 text-amber-800'
                   }`}
                 >
-                  Conductor: {pendingReviewDocs.length > 0 ? 'EN_REVISIÓN' : driverStatus}
+                  Conductor: {!isApprovedOrVerified && pendingReviewDocs.length > 0 ? 'EN_REVISIÓN' : driverStatus}
                 </span>
               )}
             </div>

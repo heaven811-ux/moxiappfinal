@@ -211,6 +211,7 @@ function MoxiApp() {
     const driverStatus = resolveDriverStatus({
       driverStatus: userProfile.driverStatus,
       accountStatus: userProfile.accountStatus,
+      estadoVerificacion: userProfile.estadoVerificacion,
       role: userProfile.role,
     });
 
@@ -222,17 +223,25 @@ function MoxiApp() {
         (driverStatus === 'BLOQUEADO_CONDUCTOR' ||
           driverPlate?.verificationStatus === 'RECHAZADO'));
 
+    const isApprovedOrVerified =
+      !isRejected &&
+      (String(userProfile.accountStatus || '').trim().toUpperCase() === 'APROBADO' ||
+        ['VERIFICADO', 'APROBADO'].includes(
+          String(userProfile.estadoVerificacion || '').trim().toUpperCase()
+        ));
+
     const pendingReviewForRole = Array.isArray(userProfile.pendingReviewDocs)
       ? userProfile.pendingReviewDocs.filter((d) => requiredDocs.includes(d))
       : [];
     const hasPendingReview =
-      pendingReviewForRole.length > 0 || Boolean(userProfile.actualizadoParaRevision);
+      !isApprovedOrVerified &&
+      (pendingReviewForRole.length > 0 || Boolean(userProfile.actualizadoParaRevision));
 
     const isFullyApprovedByAdmin =
-      missingForRole.length === 0 &&
+      (isApprovedOrVerified || missingForRole.length === 0) &&
       !isRejected &&
       !hasPendingReview &&
-      userProfile.accountStatus === 'APROBADO' &&
+      (isApprovedOrVerified || userProfile.accountStatus === 'APROBADO') &&
       (!isDriverRole || driverStatus === 'APROBADO');
 
     if (isFullyApprovedByAdmin) {

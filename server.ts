@@ -788,12 +788,20 @@ app.get(
       if (vehicle) {
         vehicle.documentos_subidos = submittedDocs;
         vehicle.documentos_pendientes = missingDocs;
-        vehicle.verification_status =
-          profile.account_status === 'RECHAZADO' || vehicle.verification_status === 'RECHAZADO'
-            ? 'RECHAZADO'
-            : profile.account_status;
-        vehicle.permiso_provisional_hasta =
-          profile.permiso_provisional_hasta ?? vehicle.permiso_provisional_hasta ?? null;
+        const profAcctUpper = String(profile.account_status || '').trim().toUpperCase();
+        const profEstVerUpper = String(profile.estado_verificacion || '').trim().toUpperCase();
+        const profApprovedOrVerified =
+          profAcctUpper === 'APROBADO' ||
+          profEstVerUpper === 'VERIFICADO' ||
+          profEstVerUpper === 'APROBADO';
+        vehicle.verification_status = profApprovedOrVerified
+          ? 'APROBADO'
+          : profile.account_status === 'RECHAZADO' || vehicle.verification_status === 'RECHAZADO'
+          ? 'RECHAZADO'
+          : profile.account_status;
+        vehicle.permiso_provisional_hasta = profApprovedOrVerified
+          ? null
+          : profile.permiso_provisional_hasta ?? vehicle.permiso_provisional_hasta ?? null;
       }
     }
     const isSuperAdmin = authorityRole === 'SUPER_ADMIN';
@@ -1354,14 +1362,22 @@ app.post(
       });
       return;
     }
-    const effectiveDriverStatus =
-      vehicle.verification_status === 'RECHAZADO'
-        ? 'BLOQUEADO_CONDUCTOR'
-        : resolveDriverStatus({
-            driverStatus: profile?.estado_conductor,
-            accountStatus: profile?.account_status ?? vehicle.verification_status,
-            role: profile?.role,
-          });
+    const profAcctUpper = String(profile?.account_status || '').trim().toUpperCase();
+    const profEstVerUpper = String(profile?.estado_verificacion || '').trim().toUpperCase();
+    const profApprovedOrVerified =
+      profAcctUpper === 'APROBADO' ||
+      profEstVerUpper === 'VERIFICADO' ||
+      profEstVerUpper === 'APROBADO';
+    const effectiveDriverStatus = profApprovedOrVerified
+      ? 'APROBADO'
+      : vehicle.verification_status === 'RECHAZADO'
+      ? 'BLOQUEADO_CONDUCTOR'
+      : resolveDriverStatus({
+          driverStatus: profile?.estado_conductor,
+          accountStatus: profile?.account_status ?? vehicle.verification_status,
+          estadoVerificacion: profile?.estado_verificacion,
+          role: profile?.role,
+        });
     const provisionalUntil =
       profile?.permiso_provisional_hasta ?? vehicle.permiso_provisional_hasta ?? null;
 

@@ -38,6 +38,7 @@ import {
   formatCop,
   formatProvisionalDateEs,
   hasActiveProvisionalPermission,
+  isDriverApprovedOrVerified,
   isLowRatingBlocked,
   getReliabilitySemaphore,
   isProvisionalPermissionExpired,
@@ -302,6 +303,12 @@ export function DriverConsole({
   }, [userProfile.uid, userProfile.activePlate, driverPlate?.plate, refreshDriverVehicles]);
 
   const pendingReviewDocsKey = (userProfile.pendingReviewDocs || []).join(',');
+  const approvedOrVerifiedInProfile = isDriverApprovedOrVerified({
+    accountStatus: userProfile.accountStatus,
+    estadoVerificacion: userProfile.estadoVerificacion,
+    driverStatus: userProfile.driverStatus,
+    role: userProfile.role,
+  });
 
   useEffect(() => {
     let active = true;
@@ -310,7 +317,13 @@ export function DriverConsole({
         const docs = await getUserKycDocs();
         if (active) {
           setPhotos(docs);
-          setPendingReviewDocs(pendingReviewDocsKey ? (pendingReviewDocsKey.split(',') as KycDocType[]) : []);
+          setPendingReviewDocs(
+            approvedOrVerifiedInProfile
+              ? []
+              : pendingReviewDocsKey
+              ? (pendingReviewDocsKey.split(',') as KycDocType[])
+              : []
+          );
         }
       } catch {
         // Ignore initial photo fetch error
@@ -321,7 +334,7 @@ export function DriverConsole({
     return () => {
       active = false;
     };
-  }, [userProfile.uid, pendingReviewDocsKey]);
+  }, [userProfile.uid, pendingReviewDocsKey, approvedOrVerifiedInProfile]);
 
   useEffect(() => {
     gpsCoordsRef.current = gps.coords;
@@ -501,27 +514,39 @@ export function DriverConsole({
       userProfile.role === 'both' ||
       photos.plate_photo ||
       photos.vehicle_photo ||
-      photos.soat ||
       photos.driver_license ||
       photos.property_card ||
       (userProfile.submittedDocs || []).some((d) =>
-        ['plate_photo', 'vehicle_photo', 'soat', 'driver_license', 'property_card'].includes(d)
+        ['plate_photo', 'vehicle_photo', 'driver_license', 'property_card'].includes(d)
       )
   );
 
+  const isDriverBlockedInSupabase =
+    Boolean(userProfile.bloqueado || userProfile.isBlocked) ||
+    driverPlate?.verificationStatus === 'RECHAZADO' ||
+    String(userProfile.accountStatus || '').trim().toUpperCase() === 'RECHAZADO' ||
+    String(userProfile.driverStatus || '').trim().toUpperCase() === 'BLOQUEADO_CONDUCTOR';
+
+  const isApprovedOrVerifiedInSupabase =
+    !isDriverBlockedInSupabase && approvedOrVerifiedInProfile;
+
   const effectiveDriverStatus: DriverAccountStatus =
-    driverPlate?.verificationStatus === 'RECHAZADO'
+    isDriverBlockedInSupabase
       ? 'BLOQUEADO_CONDUCTOR'
+      : isApprovedOrVerifiedInSupabase
+      ? 'APROBADO'
       : resolveDriverStatus({
           driverStatus: userProfile.driverStatus,
           accountStatus: userProfile.accountStatus,
+          estadoVerificacion: userProfile.estadoVerificacion,
           role: userProfile.role,
         });
 
   const effectiveVerification: AccountStatus = driverStatusToLegacyAccountStatus(effectiveDriverStatus);
 
-  const provisionalDeadline =
-    userProfile.permisoProvisionalHasta || driverPlate?.permisoProvisionalHasta || null;
+  const provisionalDeadline = isApprovedOrVerifiedInSupabase
+    ? null
+    : userProfile.permisoProvisionalHasta || driverPlate?.permisoProvisionalHasta || null;
   const isProvisionalActive = hasActiveProvisionalPermission(
     effectiveVerification,
     provisionalDeadline
@@ -530,13 +555,15 @@ export function DriverConsole({
     effectiveVerification,
     provisionalDeadline
   );
-  const isPhotoUnderReview =
-    (userProfile.pendingReviewDocs?.length ?? 0) > 0 ||
-    pendingReviewDocs.length > 0 ||
-    Boolean(userProfile.actualizadoParaRevision);
+  const isPhotoUnderReview = isApprovedOrVerifiedInSupabase
+    ? false
+    : (userProfile.pendingReviewDocs?.length ?? 0) > 0 ||
+      pendingReviewDocs.length > 0 ||
+      Boolean(userProfile.actualizadoParaRevision);
 
-  const canWork =
-    !isPhotoUnderReview && canDriverWorkWithSplitStatus(effectiveDriverStatus, provisionalDeadline);
+  const canWork = isApprovedOrVerifiedInSupabase
+    ? true
+    : !isPhotoUnderReview && canDriverWorkWithSplitStatus(effectiveDriverStatus, provisionalDeadline);
   const provisionalFormattedDate = formatProvisionalDateEs(provisionalDeadline);
 
   const verificationLabel =
@@ -1524,7 +1551,7 @@ export function DriverConsole({
                             ? 'Solo tu permiso para conducir está restringido; tu perfil de Pasajero sigue ACTIVO e independiente para pedir viajes. Revisa tus documentos abajo o comunícate con Soporte.'
                             : isProvisionalExpired
                             ? 'El sistema pausó tu conexión como conductor porque llegó la fecha límite sin completar tu documentación. Sube tu documento pendiente abajo para volver a conducir (tu modo Pasajero sigue activo).'
-                            : 'Sube tus documentos de moto (SOAT, licencia de conducción y tarjeta de propiedad) para la aprobación del Administrador. Mientras tanto, puedes seguir usando Moxi como Pasajero sin restricciones.'}
+                            : 'Sube tus documentos de vehículo (licencia de conducción, tarjeta de propiedad, foto de placa y fechas de vencimiento de SOAT/Tecnomecánica) para la aprobación del Administrador. Mientras tanto, puedes seguir usando Moxi como Pasajero sin restricciones.'}
                         </p>
                         {userProfile.rejectionReason && (
                           <p className="mt-1.5 font-medium">
@@ -2096,33 +2123,25 @@ export function DriverConsole({
                       })()}
                     </div>
                   </div>
-                  <div className="space-y-2">
-                    <LiveCameraCapture
-                      label={`SOAT vigente${!photos.soat ? ' (Falta subir)' : ''}`}
-                      helperText="Póliza SOAT del vehículo."
-                      value={photos.soat}
-                      onCapture={(url) => setCapturedPhoto('soat', url)}
+                  <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                    <label className="block text-[11px] font-bold text-[#111827]">
+                      Fecha de vencimiento del SOAT *
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={soatVencimiento}
+                      onChange={(e) => setSoatVencimiento(e.target.value)}
+                      className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
                     />
-                    <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
-                      <label className="block text-[11px] font-bold text-[#111827]">
-                        Fecha de vencimiento del SOAT *
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={soatVencimiento}
-                        onChange={(e) => setSoatVencimiento(e.target.value)}
-                        className="w-full min-h-[40px] px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#111827]"
-                      />
-                      {soatVencimiento && (() => {
-                        const status = evaluateDocumentExpiration(soatVencimiento, 'SOAT');
-                        return (
-                          <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${status.badgeClass}`}>
-                            {status.label}
-                          </div>
-                        );
-                      })()}
-                    </div>
+                    {soatVencimiento && (() => {
+                      const status = evaluateDocumentExpiration(soatVencimiento, 'SOAT');
+                      return (
+                        <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${status.badgeClass}`}>
+                          {status.label}
+                        </div>
+                      );
+                    })()}
                   </div>
                   <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
                     <label className="block text-[11px] font-bold text-[#111827]">
@@ -2619,65 +2638,52 @@ export function DriverConsole({
                       })()}
                     </div>
                   </div>
-                  <div className="space-y-2">
-                    <LiveCameraCapture
-                      label={`SOAT vigente${!photos.soat ? ' (Pendiente)' : ''}`}
-                      helperText="Póliza SOAT del vehículo."
-                      value={photos.soat}
-                      allowReplace={!photos.soat || missingDocs.includes('soat') || effectiveVerification === 'RECHAZADO'}
-                      busy={replacingDoc === 'soat'}
-                      underReview={pendingReviewDocs.includes('soat')}
-                      reviewBadgeText="Cambio en revisión por el administrador"
-                      statusText={pendingReviewDocs.includes('soat') ? 'Cambio en revisión por el administrador' : 'Guardada en kyc-documentos'}
-                      onCapture={(url) => void handleImmediatePhotoReplace('soat', url)}
-                    />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
-                        <label className="block text-[11px] font-bold text-[#111827]">
-                          Vencimiento SOAT *
-                        </label>
-                        <input
-                          type="date"
-                          required
-                          value={soatVencimiento}
-                          onChange={(e) => setSoatVencimiento(e.target.value)}
-                          className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
-                        />
-                        {(() => {
-                          const s = evaluateDocumentExpiration(
-                            soatVencimiento || driverPlate?.soatVencimiento,
-                            'SOAT'
-                          );
-                          return (
-                            <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${s.badgeClass}`}>
-                              {s.label}
-                            </div>
-                          );
-                        })()}
-                      </div>
-                      <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
-                        <label className="block text-[11px] font-bold text-[#111827]">
-                          Vencimiento Tecnomecánica *
-                        </label>
-                        <input
-                          type="date"
-                          required
-                          value={tecnomecanicaVencimiento}
-                          onChange={(e) => setTecnomecanicaVencimiento(e.target.value)}
-                          className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
-                        />
-                        {(() => {
-                          const s = evaluateDocumentExpiration(
-                            tecnomecanicaVencimiento || driverPlate?.tecnomecanicaVencimiento,
-                            'Tecnomecánica'
-                          );
-                          return (
-                            <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${s.badgeClass}`}>
-                              {s.label}
-                            </div>
-                          );
-                        })()}
-                      </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                      <label className="block text-[11px] font-bold text-[#111827]">
+                        Vencimiento SOAT *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={soatVencimiento}
+                        onChange={(e) => setSoatVencimiento(e.target.value)}
+                        className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
+                      />
+                      {(() => {
+                        const s = evaluateDocumentExpiration(
+                          soatVencimiento || driverPlate?.soatVencimiento,
+                          'SOAT'
+                        );
+                        return (
+                          <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${s.badgeClass}`}>
+                            {s.label}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    <div className="rounded-xl border border-[#FEF08A] bg-[#FFFBEB] p-2.5 space-y-1.5">
+                      <label className="block text-[11px] font-bold text-[#111827]">
+                        Vencimiento Tecnomecánica *
+                      </label>
+                      <input
+                        type="date"
+                        required
+                        value={tecnomecanicaVencimiento}
+                        onChange={(e) => setTecnomecanicaVencimiento(e.target.value)}
+                        className="w-full min-h-[38px] px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-xs font-mono-tabular text-[#111827]"
+                      />
+                      {(() => {
+                        const s = evaluateDocumentExpiration(
+                          tecnomecanicaVencimiento || driverPlate?.tecnomecanicaVencimiento,
+                          'Tecnomecánica'
+                        );
+                        return (
+                          <div className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[10px] font-bold ${s.badgeClass}`}>
+                            {s.label}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                   <LiveCameraCapture
@@ -2934,12 +2940,6 @@ export function DriverConsole({
                   onCapture={(url) =>
                     setNewVehiclePhotos((prev) => ({ ...prev, property_card: url }))
                   }
-                />
-                <LiveCameraCapture
-                  label="SOAT del vehículo"
-                  helperText="Póliza SOAT vigente del vehículo."
-                  value={newVehiclePhotos.soat}
-                  onCapture={(url) => setNewVehiclePhotos((prev) => ({ ...prev, soat: url }))}
                 />
                 <div className="rounded-2xl border border-[#FEF08A] bg-[#FFFBEB] p-3 space-y-2">
                   <div>

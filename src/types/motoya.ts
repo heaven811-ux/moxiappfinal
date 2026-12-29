@@ -165,7 +165,6 @@ export const DRIVER_KYC_DOC_ORDER: readonly KycDocType[] = [
   'profile_live',
   'cedula_front',
   'driver_license',
-  'soat',
   'property_card',
   'selfie_with_id',
 ];
@@ -1318,28 +1317,46 @@ export function resolvePassengerStatus(params: {
   return 'ACTIVO';
 }
 
+export function isDriverApprovedOrVerified(params?: {
+  accountStatus?: AccountStatus | string | null;
+  estadoVerificacion?: string | null;
+  driverStatus?: DriverAccountStatus | string | null;
+  role?: UserRole | string | null;
+}): boolean {
+  if (!params) return false;
+  const acct = String(params.accountStatus || '').trim().toUpperCase();
+  const estVer = String(params.estadoVerificacion || '').trim().toUpperCase();
+  const drv = String(params.driverStatus || '').trim().toUpperCase();
+  const roleNorm = String(params.role || '').trim().toLowerCase();
+  if (drv === 'APROBADO') return true;
+  if (acct === 'RECHAZADO') return false;
+  if (roleNorm === 'passenger') return false;
+  return acct === 'APROBADO' || estVer === 'VERIFICADO' || estVer === 'APROBADO';
+}
+
 export function resolveDriverStatus(params: {
   driverStatus?: DriverAccountStatus | null;
-  accountStatus?: AccountStatus | null;
+  accountStatus?: AccountStatus | string | null;
+  estadoVerificacion?: string | null;
   role?: UserRole | string | null;
 }): DriverAccountStatus {
+  const acctUpper = String(params.accountStatus || '').trim().toUpperCase();
+  const estVerUpper = String(params.estadoVerificacion || '').trim().toUpperCase();
+  const roleNorm = String(params.role || '').trim().toLowerCase();
+
+  if (acctUpper === 'RECHAZADO') return 'BLOQUEADO_CONDUCTOR';
+  if (
+    roleNorm !== 'passenger' &&
+    (acctUpper === 'APROBADO' || estVerUpper === 'VERIFICADO' || estVerUpper === 'APROBADO')
+  ) {
+    return 'APROBADO';
+  }
   if (
     params.driverStatus === 'APROBADO' ||
     params.driverStatus === 'PENDIENTE_DOCUMENTOS' ||
     params.driverStatus === 'BLOQUEADO_CONDUCTOR'
   ) {
     return params.driverStatus;
-  }
-  if (params.accountStatus === 'RECHAZADO') return 'BLOQUEADO_CONDUCTOR';
-  if (
-    params.accountStatus === 'APROBADO' &&
-    (params.role === 'driver' ||
-      params.role === 'both' ||
-      params.role === 'SUPER_ADMIN' ||
-      params.role === 'ADMIN' ||
-      params.role === 'SOPORTE')
-  ) {
-    return 'APROBADO';
   }
   return 'PENDIENTE_DOCUMENTOS';
 }
