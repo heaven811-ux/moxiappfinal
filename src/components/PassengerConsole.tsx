@@ -1124,18 +1124,46 @@ export function PassengerConsole({
             <div className={`border rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 shadow-sm space-y-4 transition-colors ${isNightMode ? 'bg-slate-900 border-slate-800 text-slate-100' : 'bg-white border-[#FEF08A] text-slate-900'}`}>
               <div className="w-10 h-1.5 bg-slate-300 rounded-full mx-auto lg:hidden" />
 
-              <div className="rounded-2xl bg-red-50 border border-red-200 p-4 space-y-3">
+              <div
+                className={`rounded-2xl border p-4 space-y-3 ${
+                  userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO' && !isSuspendedByLowRating
+                    ? 'bg-amber-50 border-amber-200'
+                    : 'bg-red-50 border-red-200'
+                }`}
+              >
                 <div className="flex items-start gap-3">
-                  <XCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                  {userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO' && !isSuspendedByLowRating ? (
+                    <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <XCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                  )}
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded-md bg-red-600 text-white font-mono-tabular text-[11px] font-bold">
-                        {isSuspendedByLowRating ? 'CUENTA SUSPENDIDA · 1⭐' : 'PASAJERO BLOQUEADO'}
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-mono-tabular text-[11px] font-bold ${
+                          userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO' && !isSuspendedByLowRating
+                            ? 'bg-amber-500 text-white'
+                            : 'bg-red-600 text-white'
+                        }`}
+                      >
+                        {isSuspendedByLowRating
+                          ? 'CUENTA SUSPENDIDA · 1⭐'
+                          : userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO'
+                          ? 'PENDIENTE DE REVISIÓN'
+                          : 'PASAJERO BLOQUEADO'}
                       </span>
                     </div>
-                    <h2 className="font-display text-base font-bold text-red-900">
+                    <h2
+                      className={`font-display text-base font-bold ${
+                        userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO' && !isSuspendedByLowRating
+                          ? 'text-amber-900'
+                          : 'text-red-900'
+                      }`}
+                    >
                       {isSuspendedByLowRating
                         ? 'Cuenta suspendida por baja calificación'
+                        : userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO'
+                        ? 'Tu cuenta está en revisión'
                         : 'Tu perfil de Pasajero está bloqueado por el Administrador'}
                     </h2>
                     <ReliabilityNameTag
@@ -1143,7 +1171,13 @@ export function PassengerConsole({
                       ratingAvg={userProfile.ratingAvg}
                       compact
                     />
-                    <p className="text-xs text-red-800 leading-relaxed">
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO' && !isSuspendedByLowRating
+                          ? 'text-amber-800'
+                          : 'text-red-800'
+                      }`}
+                    >
                       {userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO'
                         ? 'Tu cuenta está en revisión por un administrador o moderador. Pronto te habilitaremos el servicio.'
                         : userProfile.rejectionReason ||

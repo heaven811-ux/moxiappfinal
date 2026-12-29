@@ -1583,7 +1583,9 @@ export function DriverConsole({
                         </p>
                         <p className="mt-1">
                           {userProfile.accountStatus === 'PENDIENTE_SIN_PERMISO'
-                            ? 'Tu cuenta está en revisión por un administrador o moderador. Pronto te habilitaremos el servicio.'
+                            ? userProfile.passengerStatus === 'ACTIVO'
+                              ? 'Tu modo Pasajero ya está habilitado para pedir viajes, pero tu modo Conductor sigue pendiente hasta que un administrador o moderador apruebe tu vehículo.'
+                              : 'Tu cuenta está en revisión por un administrador o moderador. Pronto te habilitaremos el servicio.'
                             : effectiveDriverStatus === 'BLOQUEADO_CONDUCTOR'
                             ? 'Solo tu permiso para conducir está restringido; tu perfil de Pasajero sigue ACTIVO e independiente para pedir viajes. Revisa tus documentos abajo o comunícate con Soporte.'
                             : isProvisionalExpired
