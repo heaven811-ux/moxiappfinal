@@ -1400,13 +1400,14 @@ export function resolveDriverStatus(params: {
   if (
     acctUpper === 'APROBADO' ||
     estVerUpper === 'VERIFICADO' ||
-    (roleNorm !== 'passenger' && estVerUpper === 'APROBADO')
+    estVerUpper === 'APROBADO' ||
+    acctUpper === 'PENDIENTE_CON_PERMISO' ||
+    estVerUpper === 'PENDIENTE_CON_PERMISO' ||
+    (roleNorm !== 'passenger' && (estVerUpper === 'APROBADO' || estVerUpper === 'VERIFICADO'))
   ) {
     return 'APROBADO';
   }
   if (
-    acctUpper === 'PENDIENTE_CON_PERMISO' ||
-    estVerUpper === 'PENDIENTE_CON_PERMISO' ||
     acctUpper === 'PENDIENTE_SIN_PERMISO' ||
     estVerUpper === 'PENDIENTE_SIN_PERMISO'
   ) {

@@ -6678,7 +6678,7 @@ export async function updateAdminApplicationStatus(params: {
       ? 'BLOQUEADO'
       : 'ACTIVO';
   const nextDriverStatus: DriverAccountStatus =
-    params.status === 'APROBADO'
+    params.status === 'APROBADO' || params.status === 'PENDIENTE_CON_PERMISO'
       ? 'APROBADO'
       : params.status === 'RECHAZADO'
       ? 'BLOQUEADO_CONDUCTOR'
