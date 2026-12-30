@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { compressImageFileToJpegResult } from '../lib/imageCompression';
 import {
   AlertCircle,
   ArrowLeft,
@@ -240,58 +241,8 @@ function buildWhatsAppSupportUrl(
 }
 
 async function compressAdminImageFile(file: File): Promise<string> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error('No se pudo leer el archivo seleccionado.'));
-      }
-    };
-    reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
-    reader.readAsDataURL(file);
-  });
-
-  return new Promise<string>((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      const maxDim = 1280;
-      let width = img.naturalWidth || img.width;
-      let height = img.naturalHeight || img.height;
-      if (width > maxDim || height > maxDim) {
-        if (width >= height) {
-          height = Math.round((height * maxDim) / width);
-          width = maxDim;
-        } else {
-          width = Math.round((width * maxDim) / height);
-          height = maxDim;
-        }
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, width);
-      canvas.height = Math.max(1, height);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        reject(new Error('No se pudo procesar la fotografía en el navegador.'));
-        return;
-      }
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      let compressed = canvas.toDataURL('image/jpeg', 0.82);
-      if (compressed.length > 780_000) {
-        compressed = canvas.toDataURL('image/jpeg', 0.65);
-      }
-      if (compressed.length > 880_000) {
-        canvas.width = Math.max(1, Math.round(canvas.width * 0.75));
-        canvas.height = Math.max(1, Math.round(canvas.height * 0.75));
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        compressed = canvas.toDataURL('image/jpeg', 0.62);
-      }
-      resolve(compressed);
-    };
-    img.onerror = () => reject(new Error('El archivo seleccionado no es una imagen válida.'));
-    img.src = dataUrl;
-  });
+  const { previewDataUrl } = await compressImageFileToJpegResult(file, 'admin_doc');
+  return previewDataUrl;
 }
 
 const ADMIN_EDIT_DOC_ORDER: readonly KycDocType[] = [

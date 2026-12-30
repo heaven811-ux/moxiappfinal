@@ -408,9 +408,6 @@ function MoxiApp() {
 
     void loadNotificationsRef.current();
 
-    const interval = window.setInterval(() => {
-      void loadNotificationsRef.current();
-    }, 15000);
     const handleFocusOrVisible = () => {
       if (document.visibilityState === 'visible') {
         void loadNotificationsRef.current();
@@ -440,7 +437,6 @@ function MoxiApp() {
 
     return () => {
       disposed = true;
-      window.clearInterval(interval);
       window.removeEventListener('focus', handleFocusOrVisible);
       document.removeEventListener('visibilitychange', handleFocusOrVisible);
       if (activeChannel && activeSb) {
@@ -1278,17 +1274,13 @@ function MoxiApp() {
   const flushQueueRef = useRef(flushOfflineQueueNow);
   flushQueueRef.current = flushOfflineQueueNow;
 
-  // Global watcher: Supabase Realtime subscription on public.viajes + fallback polling
+  // Global watcher: Supabase Realtime subscription on public.viajes (no fast SELECT polling)
   // Depends strictly on primitive session values so channels never tear down/recreate in loops
   useEffect(() => {
     if (!cleanResetReady || !authReady || !uid || !isRegistered) return;
     let disposed = false;
     let activeChannel: any = null;
     let activeSb: any = null;
-
-    const pollTimer = window.setInterval(() => {
-      void checkPendingRatingRef.current();
-    }, 5000);
 
     void getBrowserSupabaseClient().then((sb) => {
       if (disposed || !sb) return;
@@ -1363,7 +1355,6 @@ function MoxiApp() {
 
     return () => {
       disposed = true;
-      window.clearInterval(pollTimer);
       if (activeSb && activeChannel) {
         void activeSb.removeChannel(activeChannel);
       }
@@ -1387,22 +1378,18 @@ function MoxiApp() {
     ]);
   }, [authReady, uid, isRegistered, activeSection]);
 
-  // Real-time SSE listener + polling + visibility/focus sync (strictly primitive dependencies)
+  // Real-time SSE listener + visibility/focus sync (no 3s polling; driven by Supabase Realtime)
   useEffect(() => {
     if (!authReady || !uid || !isRegistered) return;
     let disposed = false;
     let activeAbort: AbortController | null = null;
     let reconnectTimer: number | null = null;
 
-    const timer = window.setInterval(() => {
-      void syncLiveRef.current();
-    }, 3000);
-
     const offlineRetryTimer = window.setInterval(() => {
       if (!isDeviceOffline()) {
         void flushQueueRef.current();
       }
-    }, 10000);
+    }, 20000);
 
     const handleImmediateSync = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -1467,7 +1454,6 @@ function MoxiApp() {
 
     return () => {
       disposed = true;
-      window.clearInterval(timer);
       window.clearInterval(offlineRetryTimer);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       activeAbort?.abort();

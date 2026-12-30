@@ -522,6 +522,8 @@ export function LiveTaximeter({
         Number.isFinite(fallbackGpsCoords.lng))
   );
 
+  const lastSentGpsCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
+
   const syncRideGps = useCallback(
     async (
       coordsOverride?: { lat: number; lng: number; speedKmh: number | null } | null,
@@ -531,8 +533,23 @@ export function LiveTaximeter({
       const current = coordsOverride ?? gpsCoordsRef.current;
       if (!current) return;
       const now = Date.now();
-      if (!force && now - lastGpsSyncMsRef.current < 3_800) {
+      if (!force && now - lastGpsSyncMsRef.current < 8_800) {
         return;
+      }
+      const lastSent = lastSentGpsCoordsRef.current;
+      if (lastSent && !force) {
+        const toRad = (d: number) => (d * Math.PI) / 180;
+        const dLat = toRad(current.lat - lastSent.lat);
+        const dLng = toRad(current.lng - lastSent.lng);
+        const a =
+          Math.sin(dLat / 2) ** 2 +
+          Math.cos(toRad(lastSent.lat)) *
+            Math.cos(toRad(current.lat)) *
+            Math.sin(dLng / 2) ** 2;
+        const movedMeters = 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        if (movedMeters < 20) {
+          return;
+        }
       }
       lastGpsSyncMsRef.current = now;
       try {
@@ -543,9 +560,10 @@ export function LiveTaximeter({
           speedKmh: current.speedKmh,
           role: viewerRole,
         });
+        lastSentGpsCoordsRef.current = { lat: current.lat, lng: current.lng };
         onRideUpdatedRef.current?.(updatedRide);
       } catch {
-        // Transient GPS upload error; will retry on next 4s interval
+        // Transient GPS upload error; will retry on next 9s interval
       }
     },
     [ride.rideId, ride.status, viewerRole]
@@ -557,14 +575,17 @@ export function LiveTaximeter({
   }, [ride.status, gps.coords?.lat, gps.coords?.lng, syncRideGps]);
 
   useEffect(() => {
-    if (ride.status !== 'active') return;
+    if (ride.status !== 'active') {
+      lastSentGpsCoordsRef.current = null;
+      return;
+    }
     void syncRideGps(null, true);
     const gpsTimer = window.setInterval(() => {
-      void syncRideGps(null, true);
-    }, 4_000);
+      void syncRideGps(null, false);
+    }, 9_000);
     const handleResumeSync = () => {
       if (document.visibilityState === 'visible') {
-        void syncRideGps(null, true);
+        void syncRideGps(null, false);
       }
     };
     document.addEventListener('visibilitychange', handleResumeSync);

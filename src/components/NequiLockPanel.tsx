@@ -27,6 +27,7 @@ import {
 import {
   fetchPaymentHistory,
   fetchWompiCutoffCop,
+  getBrowserSupabaseClient,
   settleZeroBalance,
 } from '../lib/supabaseService';
 import {
@@ -246,22 +247,52 @@ function NequiCheckoutWidget({
     [paymentType, plate]
   );
 
-  // Poll our backend database every 3 seconds while transaction estado is PENDING
+  // Subscribe via Supabase Realtime to pagos_wompi updates while PENDING (20s fallback safety check)
   useEffect(() => {
     if (!activeTx || activeTx.estado !== 'PENDING') return;
+    const refCode = activeTx.referencia_unica;
+    let disposed = false;
+    let activeChannel: any = null;
+    let activeSb: any = null;
 
-    const timer = window.setInterval(() => {
-      void getWompiNequiTransaction(activeTx.referencia_unica)
+    const checkOnce = () => {
+      void getWompiNequiTransaction(refCode)
         .then((latest) => {
           void handleDbSnapshot(latest);
         })
         .catch(() => {
-          // Keep polling until webhook updates DB or user cancels
+          // Keep waiting for webhook/Realtime update
         });
-    }, 3000);
+    };
+
+    void getBrowserSupabaseClient().then((sb) => {
+      if (disposed || !sb) return;
+      activeSb = sb;
+      activeChannel = sb
+        .channel(`moxi-wompi-${refCode}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'pagos_wompi',
+            filter: `referencia_unica=eq.${refCode}`,
+          },
+          () => {
+            checkOnce();
+          }
+        )
+        .subscribe();
+    });
+
+    const timer = window.setInterval(checkOnce, 20_000);
 
     return () => {
+      disposed = true;
       window.clearInterval(timer);
+      if (activeSb && activeChannel) {
+        void activeSb.removeChannel(activeChannel);
+      }
     };
   }, [activeTx?.referencia_unica, activeTx?.estado, handleDbSnapshot]);
 

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { compressMediaElementToJpegDataUrl } from '../lib/imageCompression';
 import {
   AlertCircle,
   Camera,
@@ -123,19 +124,8 @@ export function LivePlateCameraModal({
       return;
     }
 
-    const maxWidth = 900;
-    const scale = Math.min(1, maxWidth / video.videoWidth);
-    const targetW = Math.round(video.videoWidth * scale);
-    const targetH = Math.round(video.videoHeight * scale);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.drawImage(video, 0, 0, targetW, targetH);
-    const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.7);
+    const jpegDataUrl = compressMediaElementToJpegDataUrl(video);
+    if (!jpegDataUrl) return;
 
     setCapturedPreview(jpegDataUrl);
     setScanError(null);

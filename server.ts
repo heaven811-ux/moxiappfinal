@@ -684,7 +684,7 @@ function stopWompiBackgroundPolling(referenciaUnica: string) {
 function startWompiBackgroundPolling(referenciaUnica: string) {
   stopWompiBackgroundPolling(referenciaUnica);
   let attempts = 0;
-  const maxAttempts = 100;
+  const maxAttempts = 30;
 
   const timer = setInterval(() => {
     attempts += 1;
@@ -693,7 +693,7 @@ function startWompiBackgroundPolling(referenciaUnica: string) {
         stopWompiBackgroundPolling(referenciaUnica);
       }
     });
-  }, 3000);
+  }, 10_000);
 
   activePollTimers.set(referenciaUnica, timer);
 }

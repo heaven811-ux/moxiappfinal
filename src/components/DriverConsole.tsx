@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { compressDataUrlToJpeg } from '../lib/imageCompression';
 import {
   Bike,
   Camera,
@@ -58,6 +59,7 @@ import {
   activateMyVehicle,
   fetchDriverDemandRadar,
   fetchWompiCutoffCop,
+  getBrowserSupabaseClient,
   getMyVehicles,
   getPlateByCode,
   getUserKycDocs,
@@ -347,14 +349,13 @@ export function DriverConsole({
     ) => {
       const current = coordsOverride ?? gpsCoordsRef.current;
       if (!current) return;
-      const isRiding = activeRideRef.current?.status === 'active';
-      const minIntervalMs = isRiding ? 4_000 : 12_000;
+      const minIntervalMs = 9_000;
       const now = Date.now();
       if (!force && now - lastLocationSyncMsRef.current < minIntervalMs - 200) {
         return;
       }
       const lastSent = lastSentCoordsRef.current;
-      if (!isRiding && lastSent) {
+      if (lastSent) {
         const toRad = (deg: number) => (deg * Math.PI) / 180;
         const dLat = toRad(current.lat - lastSent.lat);
         const dLng = toRad(current.lng - lastSent.lng);
@@ -365,7 +366,7 @@ export function DriverConsole({
             Math.sin(dLng / 2) *
             Math.sin(dLng / 2);
         const movedMeters = 6_371_000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-        if (movedMeters <= 25) {
+        if (movedMeters < 20) {
           return;
         }
       }
@@ -394,7 +395,6 @@ export function DriverConsole({
   const shouldBroadcastLocation = Boolean(
     driverPlate?.isAvailable || activeRide?.status === 'active'
   );
-  const isActivelyRiding = activeRide?.status === 'active';
   const hasActiveRide = Boolean(activeRide);
 
   useEffect(() => {
@@ -407,14 +407,14 @@ export function DriverConsole({
       lastSentCoordsRef.current = null;
       return;
     }
-    const intervalMs = isActivelyRiding ? 4_000 : 12_000;
+    const intervalMs = 9_000;
     void syncDriverVehicleLocation(null, true);
     const timer = window.setInterval(() => {
-      void syncDriverVehicleLocation(null, true);
+      void syncDriverVehicleLocation(null, false);
     }, intervalMs);
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
-        void syncDriverVehicleLocation(null, true);
+        void syncDriverVehicleLocation(null, false);
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
@@ -424,7 +424,7 @@ export function DriverConsole({
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
     };
-  }, [shouldBroadcastLocation, isActivelyRiding, syncDriverVehicleLocation]);
+  }, [shouldBroadcastLocation, syncDriverVehicleLocation]);
 
   const loadDemandRadar = useCallback(async () => {
     if (activeRideRef.current) return;
@@ -448,12 +448,63 @@ export function DriverConsole({
 
   useEffect(() => {
     if (hasActiveRide) return;
+    let disposed = false;
+    let activeChannel: any = null;
+    let activeSb: any = null;
+    let debounceTimer: number | null = null;
+
     void loadDemandRadar();
-    const timer = window.setInterval(() => {
-      void loadDemandRadar();
-    }, 8_000);
-    return () => window.clearInterval(timer);
-  }, [hasActiveRide, loadDemandRadar]);
+
+    const scheduleReload = () => {
+      if (debounceTimer !== null) return;
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        if (document.visibilityState === 'visible') {
+          void loadDemandRadar();
+        }
+      }, 3_000);
+    };
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible') {
+        void loadDemandRadar();
+      }
+    };
+    window.addEventListener('focus', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
+
+    void getBrowserSupabaseClient().then((sb) => {
+      if (disposed || !sb) return;
+      activeSb = sb;
+      activeChannel = sb
+        .channel(`moxi-radar-viajes-${userProfile.uid}`)
+        .on(
+          'postgres_changes',
+          {
+            event: '*',
+            schema: 'public',
+            table: 'viajes',
+            filter: 'status=eq.active',
+          },
+          () => {
+            scheduleReload();
+          }
+        )
+        .subscribe();
+    });
+
+    return () => {
+      disposed = true;
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      window.removeEventListener('focus', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      if (activeSb && activeChannel) {
+        void activeSb.removeChannel(activeChannel);
+      }
+    };
+  }, [hasActiveRide, loadDemandRadar, userProfile.uid]);
 
   const setCapturedPhoto = (docType: KycDocType, dataUrl: string) => {
     setPhotos((prev) => ({ ...prev, [docType]: dataUrl }));
@@ -704,30 +755,8 @@ export function DriverConsole({
     setShowAddVehicleModal(true);
   };
 
-  const compressVehiclePhoto = (dataUrl: string, maxWidth = 900, quality = 0.7): Promise<string> => {
-    if (!dataUrl.startsWith('data:image/')) {
-      return Promise.resolve(dataUrl);
-    }
-    return new Promise((resolve) => {
-      const img = new Image();
-      img.onload = () => {
-        const scale = Math.min(1, maxWidth / img.width);
-        const targetW = Math.max(1, Math.round(img.width * scale));
-        const targetH = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(dataUrl);
-          return;
-        }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      };
-      img.onerror = () => resolve(dataUrl);
-      img.src = dataUrl;
-    });
+  const compressVehiclePhoto = (dataUrl: string): Promise<string> => {
+    return compressDataUrlToJpeg(dataUrl);
   };
 
   const handleRegisterNewVehicle = async (e: React.FormEvent) => {
@@ -785,7 +814,7 @@ export function DriverConsole({
         (Object.entries(newVehiclePhotos) as [KycDocType, string | undefined][]).map(
           async ([docType, url]) => {
             if (url) {
-              compressedPhotos[docType] = await compressVehiclePhoto(url, 900, 0.7);
+              compressedPhotos[docType] = await compressVehiclePhoto(url);
             }
           }
         )
@@ -897,7 +926,7 @@ export function DriverConsole({
           async ([docType, url]) => {
             if (!url) return;
             compressedPhotos[docType] = url.startsWith('data:image/')
-              ? await compressVehiclePhoto(url, 900, 0.7)
+              ? await compressVehiclePhoto(url)
               : url;
           }
         )
@@ -1473,9 +1502,7 @@ export function DriverConsole({
                       onRetry={gps.retry}
                       syncNote={
                         shouldBroadcastLocation
-                          ? isActivelyRiding
-                            ? 'Sincronizado cada 4 s'
-                            : 'Sincronizado cada 12 s (>25 m)'
+                          ? 'Sincronizado cada 9 s (>20 m)'
                           : undefined
                       }
                       compact

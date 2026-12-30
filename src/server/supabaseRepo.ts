@@ -152,12 +152,25 @@ const SOPORTE_CORE_COLS =
   'id, usuario_uid, nombre, telefono, rol, motivo, mensaje, estado, respondido_por, respondido_at, created_at, updated_at' as '*';
 const SOPORTE_FULL_COLS = `${SOPORTE_CORE_COLS}, respuesta, respuesta_admin` as '*';
 
+const VEHICULOS_MAP_COLS =
+  'plate, driver_uid, driver_name, driver_photo, driver_badge_code, vehicle_type, moto_brand, moto_model, moto_color, city, base_fare, rate_per_minute, is_available, rating_avg, total_rides, unsettled_gross, is_blocked, verification_status, current_lat, current_lng, gps_updated_at, updated_at' as '*';
+const VEHICULOS_GPS_COLS =
+  'plate, driver_uid, is_available, current_lat, current_lng, gps_updated_at, updated_at' as '*';
+const USUARIOS_SAFE_FALLBACK_COLS =
+  'uid, email, full_name, phone, city, role, active_plate, account_status, rating_avg, updated_at' as '*';
+const VEHICULOS_SAFE_FALLBACK_COLS =
+  'plate, driver_uid, driver_name, driver_photo, moto_brand, moto_model, moto_color, city, is_available, is_blocked, verification_status, rating_avg, updated_at' as '*';
+const VIAJES_SAFE_FALLBACK_COLS =
+  'ride_id, plate, passenger_uid, driver_uid, status, duration_seconds, total_fare, started_at, ended_at, updated_at' as '*';
+const CALIFICACIONES_CHECK_COLS = 'evaluador_uid, evaluador_id, evaluador_rol' as '*';
+
 let usuariosExtendedSelectSupported = true;
 let usuariosAdmissionColsSupported = true;
 let usuariosAliasColsSupported = true;
 let usuariosVehicleDateColsSupported = true;
 let usuariosCoreColsSupported = true;
 let usuariosPasswordColSupported = true;
+let usuariosGpsColsSupported = true;
 let vehiculosExtendedSelectSupported = true;
 let vehiculosCoreColsSupported = true;
 let viajesExtendedSelectSupported = true;
@@ -165,7 +178,7 @@ let viajesCoreColsSupported = true;
 let soporteExtendedSelectSupported = true;
 
 function getUsuariosSelectCols(includePassword = false): '*' {
-  if (!usuariosCoreColsSupported) return '*';
+  if (!usuariosCoreColsSupported) return USUARIOS_SAFE_FALLBACK_COLS;
   const ext = usuariosExtendedSelectSupported ? USUARIOS_PROFILE_COLS : USUARIOS_CORE_COLS;
   let base = usuariosAdmissionColsSupported
     ? `${ext}, verificado_admin, estado_documentos`
@@ -229,12 +242,12 @@ function resolveEsConductorFlag(
 }
 
 function getVehiculosSelectCols(): '*' {
-  if (!vehiculosCoreColsSupported) return '*';
+  if (!vehiculosCoreColsSupported) return VEHICULOS_SAFE_FALLBACK_COLS;
   return vehiculosExtendedSelectSupported ? VEHICULOS_EXT_COLS : VEHICULOS_CORE_COLS;
 }
 
 function getViajesSelectCols(): '*' {
-  if (!viajesCoreColsSupported) return '*';
+  if (!viajesCoreColsSupported) return VIAJES_SAFE_FALLBACK_COLS;
   return viajesExtendedSelectSupported ? VIAJES_EXT_COLS : VIAJES_CORE_COLS;
 }
 
@@ -642,7 +655,7 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
   // Strict isolation: check user role first. Passengers never have vehicles in vehiculos_documentos.
   let userRes = await sb.from('usuarios').select('role, active_plate, ' + KYC_USER_PATH_COLS).eq('uid', uid).maybeSingle();
   if (userRes.error && isMissingColumnSelectError(userRes.error)) {
-    userRes = await sb.from('usuarios').select('*').eq('uid', uid).maybeSingle();
+    userRes = await sb.from('usuarios').select('uid, role, active_plate').eq('uid', uid).maybeSingle();
   }
   const u = userRes.data as (UsuarioRow & { role?: string }) | null;
   const isPassenger = String(u?.role || '').trim().toLowerCase() === 'passenger';
@@ -653,21 +666,24 @@ export async function listUserKycSignedUrlsFull(uid: string): Promise<{
       .from('vehiculos_documentos')
       .select(getVehiculosSelectCols())
       .eq('driver_uid', uid)
-      .order('updated_at', { ascending: false });
+      .order('updated_at', { ascending: false })
+      .limit(50);
     if (vehListRes.error && isMissingColumnSelectError(vehListRes.error)) {
       vehiculosExtendedSelectSupported = false;
       vehListRes = await sb
         .from('vehiculos_documentos')
         .select(VEHICULOS_CORE_COLS)
         .eq('driver_uid', uid)
-        .order('updated_at', { ascending: false });
+        .order('updated_at', { ascending: false })
+        .limit(50);
       if (vehListRes.error && isMissingColumnSelectError(vehListRes.error)) {
         vehiculosCoreColsSupported = false;
         vehListRes = await sb
           .from('vehiculos_documentos')
-          .select('*')
+          .select(VEHICULOS_SAFE_FALLBACK_COLS)
           .eq('driver_uid', uid)
-          .order('updated_at', { ascending: false });
+          .order('updated_at', { ascending: false })
+          .limit(50);
       }
     }
     vehRows = ((vehListRes.data as VehiculoRow[]) || []).filter((r) => r.driver_uid === uid);
@@ -1524,7 +1540,7 @@ export async function findUsuarioByPhoneForAuth(rawPhone: string): Promise<{
       usuariosCoreColsSupported = false;
       ({ data: fuzzyData } = await sb
         .from('usuarios')
-        .select('*')
+        .select(USUARIOS_SAFE_FALLBACK_COLS)
         .ilike('phone', `%${suffix}%`)
         .limit(25));
     }
@@ -1802,11 +1818,11 @@ async function upsertVehiculoRecordResilient(
       continue;
     }
     if (missingCol && selectCols === VEHICULOS_CORE_COLS) {
-      selectCols = '*';
+      selectCols = VEHICULOS_SAFE_FALLBACK_COLS;
       res = await sb
         .from('vehiculos_documentos')
         .upsert(workingPayload, { onConflict: 'plate' })
-        .select('*')
+        .select(VEHICULOS_SAFE_FALLBACK_COLS)
         .single();
       continue;
     }
@@ -2059,7 +2075,7 @@ function isMissingVehiculoExtendedColError(err: { message?: string; code?: strin
 
 async function getActiveRideDriverUidSet(): Promise<Set<string>> {
   const sb = getSupabaseAdmin();
-  const { data } = await sb.from('viajes').select('driver_uid').eq('status', 'active').limit(500);
+  const { data } = await sb.from('viajes').select('driver_uid').eq('status', 'active').limit(50);
   const set = new Set<string>();
   for (const row of (data as Array<{ driver_uid?: string }>) || []) {
     if (row.driver_uid) set.add(row.driver_uid);
@@ -2254,7 +2270,11 @@ export async function getVehiculoByPlate(plate: string): Promise<VehiculoRow | n
       .maybeSingle();
     if (vehRes.error && isMissingColumnSelectError(vehRes.error)) {
       vehiculosCoreColsSupported = false;
-      vehRes = await sb.from('vehiculos_documentos').select('*').eq('plate', plate).maybeSingle();
+      vehRes = await sb
+        .from('vehiculos_documentos')
+        .select(VEHICULOS_SAFE_FALLBACK_COLS)
+        .eq('plate', plate)
+        .maybeSingle();
     }
   }
   throwIfError(vehRes.error, 'vehiculos.getByPlate');
@@ -2304,7 +2324,7 @@ export async function getVehiculoByDriverUid(uid: string, activePlate?: string):
         vehiculosCoreColsSupported = false;
         plateRes = await sb
           .from('vehiculos_documentos')
-          .select('*')
+          .select(VEHICULOS_SAFE_FALLBACK_COLS)
           .eq('plate', activePlate)
           .maybeSingle();
       }
@@ -2351,7 +2371,7 @@ export async function getVehiculoByDriverUid(uid: string, activePlate?: string):
         vehiculosCoreColsSupported = false;
         drvRes = await sb
           .from('vehiculos_documentos')
-          .select('*')
+          .select(VEHICULOS_SAFE_FALLBACK_COLS)
           .eq('driver_uid', uid)
           .order('updated_at', { ascending: false })
           .limit(1)
@@ -2414,10 +2434,11 @@ export async function listVehiculosByDriverUid(uid: string): Promise<VehiculoRow
       vehiculosCoreColsSupported = false;
       listRes = await sb
         .from('vehiculos_documentos')
-        .select('*')
+        .select(VEHICULOS_SAFE_FALLBACK_COLS)
         .eq('driver_uid', uid)
         .order('is_available', { ascending: false })
-        .order('updated_at', { ascending: false });
+        .order('updated_at', { ascending: false })
+        .limit(50);
     }
   }
   throwIfError(listRes.error, 'vehiculos.listByDriver');
@@ -2774,8 +2795,8 @@ export async function listAvailableVehiculos(
   vehicleType?: VehicleType | null,
   maxRadiusMeters = 4000
 ): Promise<VehiculoRow[]> {
-  const effectiveMaxRows = Math.max(1, Math.min(40, Math.round(maxRows)));
-  const fetchLimit = Math.min(Math.max(effectiveMaxRows * 2, 60), 120);
+  const effectiveMaxRows = Math.max(1, Math.min(50, Math.round(maxRows)));
+  const fetchLimit = Math.min(effectiveMaxRows, 50);
   const hasNearCoords =
     typeof nearLat === 'number' &&
     Number.isFinite(nearLat) &&
@@ -2807,13 +2828,16 @@ export async function listAvailableVehiculos(
   };
 
   let [availRes, activeDrivers, officialTariff] = await Promise.all([
-    buildAvailQuery(getVehiculosSelectCols(), vehiculosExtendedSelectSupported && hasNearCoords),
+    buildAvailQuery(
+      vehiculosExtendedSelectSupported ? VEHICULOS_MAP_COLS : VEHICULOS_SAFE_FALLBACK_COLS,
+      vehiculosExtendedSelectSupported && hasNearCoords
+    ),
     getActiveRideDriverUidSet(),
     getOfficialTariff(),
   ]);
   if (availRes.error && isMissingColumnSelectError(availRes.error)) {
     vehiculosExtendedSelectSupported = false;
-    availRes = await buildAvailQuery(VEHICULOS_CORE_COLS, false);
+    availRes = await buildAvailQuery(VEHICULOS_SAFE_FALLBACK_COLS, false);
   }
   throwIfError(availRes.error, 'vehiculos.listAvailable');
 
@@ -2944,26 +2968,60 @@ export async function updateDriverVehicleGpsLocation(params: {
     return { vehicle: null, approachMoved: false };
   }
 
-  const nowIso = new Date().toISOString();
+  const nextLat = Number(params.lat.toFixed(6));
+  const nextLng = Number(params.lng.toFixed(6));
+  const nowMs = Date.now();
   const prevRt = vehiculoRuntimeMap.get(params.driverUid) || {};
+  if (
+    typeof prevRt.currentLat === 'number' &&
+    typeof prevRt.currentLng === 'number' &&
+    prevRt.gpsUpdatedAt
+  ) {
+    const elapsedMs = nowMs - Date.parse(prevRt.gpsUpdatedAt);
+    const movedMeters = haversineMeters(prevRt.currentLat, prevRt.currentLng, nextLat, nextLng);
+    if (Number.isFinite(elapsedMs) && elapsedMs < 8_000 && movedMeters < 20) {
+      return {
+        vehicle: enrichVehiculoRow(existing, false),
+        approachMoved: false,
+      };
+    }
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
   vehiculoRuntimeMap.set(params.driverUid, {
     ...prevRt,
-    currentLat: Number(params.lat.toFixed(6)),
-    currentLng: Number(params.lng.toFixed(6)),
+    currentLat: nextLat,
+    currentLng: nextLng,
     gpsUpdatedAt: nowIso,
   });
+
+  const userGpsPatchPromise = usuariosGpsColsSupported
+    ? sb
+        .from('usuarios')
+        .update({
+          lat: nextLat,
+          lng: nextLng,
+          ultima_conexion: nowIso,
+        })
+        .eq('uid', params.driverUid)
+        .then((res) => {
+          if (res.error && isMissingColumnSelectError(res.error)) {
+            usuariosGpsColsSupported = false;
+          }
+        })
+    : Promise.resolve();
 
   const [updateResInitial, activeDriverRideRes, activeDrivers] = await Promise.all([
     sb
       .from('vehiculos_documentos')
       .update({
-        current_lat: Number(params.lat.toFixed(6)),
-        current_lng: Number(params.lng.toFixed(6)),
+        current_lat: nextLat,
+        current_lng: nextLng,
         gps_updated_at: nowIso,
       })
       .eq('plate', existing.plate)
       .eq('driver_uid', params.driverUid)
-      .select(getVehiculosSelectCols())
+      .select(VEHICULOS_GPS_COLS)
       .maybeSingle(),
     sb
       .from('viajes')
@@ -2975,6 +3033,7 @@ export async function updateDriverVehicleGpsLocation(params: {
       .limit(1)
       .maybeSingle(),
     getActiveRideDriverUidSet(),
+    userGpsPatchPromise,
   ]);
 
   let updateRes = updateResInitial;
@@ -2982,7 +3041,7 @@ export async function updateDriverVehicleGpsLocation(params: {
     vehiculosExtendedSelectSupported = false;
     updateRes = await sb
       .from('vehiculos_documentos')
-      .select(VEHICULOS_CORE_COLS)
+      .select(VEHICULOS_SAFE_FALLBACK_COLS)
       .eq('plate', existing.plate)
       .maybeSingle();
   }
@@ -2992,13 +3051,15 @@ export async function updateDriverVehicleGpsLocation(params: {
   if (activeDriverRide?.ride_id) {
     approachMoved = evaluateAndTrackDriverApproach(
       activeDriverRide.ride_id,
-      params.lat,
-      params.lng,
+      nextLat,
+      nextLng,
       params.speedKmh ?? null
     );
   }
 
-  const row = (updateRes.data as VehiculoRow | null) || existing;
+  const row = updateRes.data
+    ? ({ ...existing, ...(updateRes.data as Partial<VehiculoRow>) } as VehiculoRow)
+    : existing;
   return {
     vehicle: enrichVehiculoRow(row, activeDrivers.has(row.driver_uid)),
     approachMoved,
@@ -3222,14 +3283,14 @@ export async function getDemandRadarForDriver(params: {
     .lt('buscando_moto_actualizado_at', cutoffIso);
 
   const [activeRidesRes, searchingUsersRes] = await Promise.all([
-    sb.from('viajes').select('passenger_uid').eq('status', 'active').limit(500),
+    sb.from('viajes').select('passenger_uid').eq('status', 'active').limit(50),
     sb
       .from('usuarios')
       .select(
         'uid, city, buscando_moto, ubicacion_lat_aprox, ubicacion_lng_aprox, buscando_moto_actualizado_at, updated_at'
       )
       .eq('buscando_moto', true)
-      .limit(250),
+      .limit(50),
   ]);
 
   const activeRidePassengerUids = new Set<string>();
@@ -7684,7 +7745,7 @@ async function getRideRatingFlags(
 
   const { data, error } = await sb
     .from('calificaciones')
-    .select('*')
+    .select(CALIFICACIONES_CHECK_COLS)
     .eq('viaje_id', rideId);
 
   if (!error && Array.isArray(data)) {
@@ -8141,7 +8202,11 @@ export async function getViajeByIdForParticipant(uid: string, rideId: string): P
       .maybeSingle());
     if (error && isMissingColumnSelectError(error)) {
       viajesCoreColsSupported = false;
-      ({ data, error } = await sb.from('viajes').select('*').eq('ride_id', rideId).maybeSingle());
+      ({ data, error } = await sb
+        .from('viajes')
+        .select(VIAJES_SAFE_FALLBACK_COLS)
+        .eq('ride_id', rideId)
+        .maybeSingle());
     }
   }
   throwIfError(error, 'viajes.getById');

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { compressMediaElementToJpegDataUrl } from '../lib/imageCompression';
 import {
   Camera,
   CheckCircle2,
@@ -129,19 +130,8 @@ export function LiveCameraCapture({
       return;
     }
 
-    const maxWidth = allowFileUpload ? 800 : 900;
-    const scale = Math.min(1, maxWidth / video.videoWidth);
-    const targetW = Math.round(video.videoWidth * scale);
-    const targetH = Math.round(video.videoHeight * scale);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = targetW;
-    canvas.height = targetH;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.drawImage(video, 0, 0, targetW, targetH);
-    const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.7);
+    const jpegDataUrl = compressMediaElementToJpegDataUrl(video);
+    if (!jpegDataUrl) return;
     setUploadError(null);
     void onCapture(jpegDataUrl);
     setCameraOpen(false);
@@ -168,20 +158,11 @@ export function LiveCameraCapture({
     const img = new Image();
     img.onload = () => {
       try {
-        const maxWidth = 800;
-        const scale = Math.min(1, maxWidth / Math.max(1, img.naturalWidth));
-        const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
-        const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
+        const jpegDataUrl = compressMediaElementToJpegDataUrl(img);
+        if (!jpegDataUrl) {
           setUploadError('No se pudo procesar la imagen seleccionada.');
           return;
         }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.7);
         void onCapture(jpegDataUrl);
       } catch {
         setUploadError('No se pudo comprimir la imagen seleccionada. Intenta con otra foto.');

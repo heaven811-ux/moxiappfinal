@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { compressImageFileToJpegResult } from '../lib/imageCompression';
 import {
   AlertCircle,
   ArrowLeft,
@@ -104,66 +105,13 @@ function compressImageFileToJpeg(
   rawFile: File,
   fallbackName: string
 ): Promise<CapturedMemoryPhoto> {
-  return new Promise((resolve, reject) => {
-    if (!rawFile.type || !rawFile.type.startsWith('image/')) {
-      reject(new Error('El archivo capturado no es una imagen válida.'));
-      return;
-    }
-    if (rawFile.size > MAX_RAW_CAMERA_BYTES) {
-      reject(new Error('La imagen supera el tamaño máximo permitido (15 MB).'));
-      return;
-    }
-
-    const objectUrl = URL.createObjectURL(rawFile);
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxWidth = 800;
-        const scale = Math.min(1, maxWidth / Math.max(1, img.naturalWidth));
-        const targetW = Math.max(1, Math.round(img.naturalWidth * scale));
-        const targetH = Math.max(1, Math.round(img.naturalHeight * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('No se pudo procesar la fotografía en el dispositivo.'));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, targetW, targetH);
-        const previewDataUrl = canvas.toDataURL('image/jpeg', 0.7);
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              resolve({ file: rawFile, previewDataUrl });
-              return;
-            }
-            const safeName = `${fallbackName}.jpg`;
-            const compressedFile = new File([blob], safeName, {
-              type: 'image/jpeg',
-              lastModified: Date.now(),
-            });
-            resolve({ file: compressedFile, previewDataUrl });
-          },
-          'image/jpeg',
-          0.7
-        );
-      } catch (err) {
-        reject(
-          err instanceof Error
-            ? err
-            : new Error('No se pudo comprimir la fotografía capturada.')
-        );
-      } finally {
-        URL.revokeObjectURL(objectUrl);
-      }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('No se pudo leer la fotografía capturada. Intenta tomarla de nuevo.'));
-    };
-    img.src = objectUrl;
-  });
+  if (!rawFile.type || !rawFile.type.startsWith('image/')) {
+    return Promise.reject(new Error('El archivo capturado no es una imagen válida.'));
+  }
+  if (rawFile.size > MAX_RAW_CAMERA_BYTES) {
+    return Promise.reject(new Error('La imagen supera el tamaño máximo permitido (15 MB).'));
+  }
+  return compressImageFileToJpegResult(rawFile, fallbackName);
 }
 
 function DirectCameraCaptureCard({

@@ -48,6 +48,7 @@ import {
 } from '../types/motoya';
 import {
   fetchOfficialTariff,
+  getBrowserSupabaseClient,
   getPlateByCode,
   listAvailablePlates,
   requestMapRide,
@@ -367,16 +368,61 @@ export function PassengerConsole({
     void loadPlates(passengerCoordsRef.current);
   }, [hasGpsFix, loadPlates]);
 
-  // Refresh nearby DISPONIBLE motorcycles every 6s when browsing map mode
+  // Subscribe via Supabase Realtime for nearby DISPONIBLE vehicles (replaces 6s polling)
   useEffect(() => {
     if (activeRide || serviceMode !== 'map') return;
-    const timer = window.setInterval(() => {
-      void loadPlates(passengerCoordsRef.current);
-    }, 6000);
-    return () => window.clearInterval(timer);
-  }, [activeRide, serviceMode, loadPlates]);
+    let disposed = false;
+    let activeChannel: any = null;
+    let activeSb: any = null;
+    let debounceTimer: number | null = null;
 
-  // Anonymous passenger presence heartbeat every 6s (buscando_moto = true while in 'Viajar' with GPS)
+    const scheduleReload = () => {
+      if (debounceTimer !== null) return;
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        void loadPlates(passengerCoordsRef.current);
+      }, 2_000);
+    };
+
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible') {
+        void loadPlates(passengerCoordsRef.current);
+      }
+    };
+    window.addEventListener('focus', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
+
+    void getBrowserSupabaseClient().then((sb) => {
+      if (disposed || !sb) return;
+      activeSb = sb;
+      activeChannel = sb
+        .channel(`moxi-vehiculos-map-${userProfile.uid}`)
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'vehiculos_documentos' },
+          () => {
+            if (document.visibilityState === 'visible') {
+              scheduleReload();
+            }
+          }
+        )
+        .subscribe();
+    });
+
+    return () => {
+      disposed = true;
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      window.removeEventListener('focus', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
+      if (activeSb && activeChannel) {
+        void activeSb.removeChannel(activeChannel);
+      }
+    };
+  }, [activeRide, serviceMode, loadPlates, userProfile.uid]);
+
+  // Anonymous passenger presence heartbeat every 30s (buscando_moto = true while in 'Viajar' with GPS)
   const shouldBroadcastPassengerPresence =
     !activeRide &&
     canPassengerRide &&
@@ -387,7 +433,7 @@ export function PassengerConsole({
     if (!shouldBroadcastPassengerPresence || !gps.coords) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
     const now = Date.now();
-    if (now - lastPresenceSyncMsRef.current < 5_500) return;
+    if (now - lastPresenceSyncMsRef.current < 28_000) return;
     lastPresenceSyncMsRef.current = now;
     void updatePassengerPresence({
       buscandoMoto: true,
@@ -408,7 +454,7 @@ export function PassengerConsole({
       const current = passengerCoordsRef.current;
       if (!current) return;
       const now = Date.now();
-      if (!force && now - lastPresenceSyncMsRef.current < 5_500) return;
+      if (!force && now - lastPresenceSyncMsRef.current < 28_000) return;
       lastPresenceSyncMsRef.current = now;
       void updatePassengerPresence({
         buscandoMoto: true,
@@ -422,7 +468,7 @@ export function PassengerConsole({
     };
 
     sendActivePresence(true);
-    const heartbeat = window.setInterval(() => sendActivePresence(true), 6_000);
+    const heartbeat = window.setInterval(() => sendActivePresence(true), 30_000);
 
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {

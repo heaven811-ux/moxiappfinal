@@ -133,15 +133,19 @@ export function TripChatModal({
   const loadMessagesRef = useRef(loadMessages);
   loadMessagesRef.current = loadMessages;
 
-  // Strictly primitive deps for chat subscription & backup polling
+  // Strictly primitive deps for Realtime chat subscription (no periodic polling)
   useEffect(() => {
     if (!rideId) return;
     void loadMessagesRef.current();
     if (isClosed) return;
 
-    const pollInterval = window.setInterval(() => {
-      void loadMessagesRef.current();
-    }, 10000);
+    const handleResumeSync = () => {
+      if (document.visibilityState === 'visible') {
+        void loadMessagesRef.current();
+      }
+    };
+    window.addEventListener('focus', handleResumeSync);
+    document.addEventListener('visibilitychange', handleResumeSync);
 
     let activeChannel: any = null;
     let activeSupabase: any = null;
@@ -189,7 +193,8 @@ export function TripChatModal({
 
     return () => {
       cancelled = true;
-      window.clearInterval(pollInterval);
+      window.removeEventListener('focus', handleResumeSync);
+      document.removeEventListener('visibilitychange', handleResumeSync);
       if (activeSupabase && activeChannel) {
         void activeSupabase.removeChannel(activeChannel);
       }
